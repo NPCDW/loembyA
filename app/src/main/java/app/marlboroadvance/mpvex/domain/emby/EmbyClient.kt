@@ -1648,7 +1648,7 @@ object EmbyClient {
   )
 
   // ════════════════════════════════════════════════════════════════════════
-  // 2.5 相似推荐 / 即混（Instant Mix）/ 续播（NextUp）
+  // 2.5 相似推荐
   // ════════════════════════════════════════════════════════════════════════
 
   /**
@@ -1684,69 +1684,6 @@ object EmbyClient {
       "IncludeItemTypes" to includeItemTypes?.joinToString(","),
       "MediaTypes" to mediaTypes?.joinToString(","),
       "ExcludeIdList" to excludeIdList?.joinToString(","),
-      "EnableImages" to "true",
-      "EnableUserData" to "true",
-      "ImageTypeLimit" to "1",
-      "EnableTotalRecordCount" to "true",
-    ),
-  )
-
-  /**
-   * 即混：`GET /Items/{Id}/InstantMix`（服务端基于种子自动续播一批）。
-   *
-   * 参数集与 [getSimilarItems] **完全一致**（同一个服务端实现里出来的），
-   * 所以复用一套参数拼装，不要以为它有什么特殊参数。
-   *
-   * ⚠️ **不存在 `/Shows/{Id}/InstantMix`** —— 那是幻觉端点。真要「按某部剧接着播」，
-   * 只能用 `/Items/{Id}/InstantMix` 再配 `Filters=IsResumable`。
-   */
-  fun getInstantMixItems(
-    server: EmbyServer,
-    itemId: String,
-    limit: Int = 20,
-    includeItemTypes: List<String>? = listOf("Movie", "Series"),
-    mediaTypes: List<String>? = listOf(VIDEO_MEDIA_TYPE),
-    filters: List<String>? = null,
-  ): EmbyItemsResult = getJson(
-    server,
-    "/Items/$itemId/InstantMix",
-    mapOf(
-      "UserId" to server.userId,
-      "Limit" to limit.toString(),
-      "Fields" to ITEM_FIELDS,
-      "IncludeItemTypes" to includeItemTypes?.joinToString(","),
-      "MediaTypes" to mediaTypes?.joinToString(","),
-      "Filters" to filters?.takeIf { it.isNotEmpty() }?.joinToString("|"),
-      "EnableImages" to "true",
-      "EnableUserData" to "true",
-      "ImageTypeLimit" to "1",
-      "EnableTotalRecordCount" to "true",
-    ),
-  )
-
-  /**
-   * 续播（NextUp）：`GET /Shows/NextUp`。
-   *
-   * ⚠️ **两个极易写错的点**：
-   * 1. `UserId` 是**必填 query 参数**，不是 path 段 —— 写成
-   *    `/Shows/{UserId}/NextUp` 会 404，且报错信息毫无指向性。
-   * 2. **不存在 `/Shows/{Id}/NextUp`**（按剧集取续播）这个端点。
-   *    要限定某部剧，用 `SeriesId` query 参数。
-   *
-   * 服务端没启用「剧集自动续播」时这个列表会是空的，UI 要能接受空态。
-   */
-  fun getNextUpItems(
-    server: EmbyServer,
-    limit: Int = 20,
-    seriesId: String? = null,
-  ): EmbyItemsResult = getJson(
-    server,
-    "/Shows/NextUp",
-    mapOf(
-      "UserId" to server.userId,
-      "Limit" to limit.toString(),
-      "SeriesId" to seriesId,
-      "Fields" to ITEM_FIELDS,
       "EnableImages" to "true",
       "EnableUserData" to "true",
       "ImageTypeLimit" to "1",
@@ -2446,74 +2383,8 @@ object EmbyClient {
     subtitleIndex: Int,
     format: String = "srt",
   ) = EmbySubtitles.downloadSubtitleStream(server, itemId, mediaSourceId, subtitleIndex, format)
+
   // ════════════════════════════════════════════════════════════════════════
-  // 5.7 合集（Collection / 官方客户端叫 BoxSet）—— 媒体库结构管理
-  // ════════════════════════════════════════════════════════════════════════
-  // ⚠️ **本节最容易踩的坑：REST 路径是 `/Collections`，不是 `/BoxSets`**
-  // `/BoxSets` 是 **Jellyfin** 的命名。Emby 官方 Java 客户端里 BoxSet 走的是
-  // `CollectionServiceApi` → `/Collections`。照着 Jellyfin 的文档 / 网上教程写必然 404。
-  // 另一个要记的：**参数名是 `Ids` 不是 `EntryIds`**。
-  // BoxSet(Collection) 查询使用 `Ids`。
-  // 写错参数名服务端不报错，只是**静默不生效**（合集内容不变），极难排查。
-
-  /**
-   * 列出全部合集。
-   *
-   * **没有** `GET /Collections` 这种「按类型拿」的专用端点 ——
-   * 合集本身就是一种 Item，只能走 `/Users/{id}/Items` + `IncludeItemTypes=BoxSet`。
-   *
-   * ⚠️ 返回里的 `ChildCount` 是服务端算的合集条目数，可能与实际差一
-   * （有条目被删但合集没刷新）。UI 显示它没问题，**拿它做判断条件不行**。
-   */
-  fun getCollections(
-    server: EmbyServer,
-    startIndex: Int = 0,
-    limit: Int = 100,
-  ): EmbyItemsResult = getJson(
-    server,
-    "/Users/${server.userId}/Items",
-    mapOf(
-      "StartIndex" to startIndex.toString(),
-      "Limit" to limit.toString(),
-      "IncludeItemTypes" to "BoxSet",
-      "Fields" to "Overview,DateCreated,ChildCount,Genres,ProductionYear",
-      "SortBy" to "SortName",
-      "SortOrder" to "Ascending",
-      "EnableImages" to "true",
-      "ImageTypeLimit" to "1",
-      "EnableUserData" to "true",
-    ),
-  )
-
-  /**
-   * 取合集里的条目（分页）。
-   *
-   * 对应 `GET /Collections/{Id}/Items`。
-   *
-   * 不用通用 `getItems(parentId = ...)`：
-   * `ParentId` 传播合集 Id 时部分服务端会算成空，老实用专用端点。
-   */
-  fun getCollectionItems(
-    server: EmbyServer,
-    collectionId: String,
-    startIndex: Int = 0,
-    limit: Int = 100,
-  ): EmbyItemsResult = getJson(
-    server,
-    "/Collections/$collectionId/Items",
-    mapOf(
-      "UserId" to server.userId,
-      "StartIndex" to startIndex.toString(),
-      "Limit" to limit.toString(),
-      "Fields" to ITEM_FIELDS,
-      "EnableImages" to "true",
-      "ImageTypeLimit" to "1",
-      "EnableUserData" to "true",
-      "EnableTotalRecordCount" to "true",
-    ),
-  )
-
-   // ════════════════════════════════════════════════════════════════════════
   // 5.8 显示偏好（DisplayPreferences）
   // ════════════════════════════════════════════════════════════════════════
   // ⚠️ 三条容易踩空的真相，实现前务必先读完：

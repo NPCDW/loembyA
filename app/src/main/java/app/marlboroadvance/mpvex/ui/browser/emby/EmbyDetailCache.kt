@@ -2,10 +2,15 @@ package app.marlboroadvance.mpvex.ui.browser.emby
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import app.marlboroadvance.mpvex.domain.emby.EmbyItem
+import app.marlboroadvance.mpvex.domain.emby.EmbyItemPolicy
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 internal object EmbyDetailQueries {
   fun detail(itemId: String): String = EmbyBrowseCache.query("detail-v1", itemId)
@@ -29,13 +34,17 @@ internal object EmbyDetailCache {
     EmbyBrowseCache.owner(server), EmbyDetailQueries.detail(itemId), force, loader,
   )
 
-  suspend fun loadItems(
+  suspend fun loadScreenItem(
     server: EmbyServer,
-    query: String,
-    force: Boolean = false,
-    loader: suspend () -> List<EmbyItem>,
-  ): List<EmbyItem> = EmbyBrowseCache.results.load(
-    EmbyBrowseCache.owner(server), "items:$query", force, loader,
+    itemId: String,
+    force: Boolean,
+    isCurrent: () -> Boolean,
+    pulledItemType: String? = null,
+    seasons: EmbySeriesSeasons? = null,
+    publish: (EmbyItem) -> Unit,
+    loader: suspend () -> EmbyItem,
+  ) = EmbyBrowseCache.results.loadScreenDetail(
+    EmbyBrowseCache.owner(server), itemId, force, isCurrent, pulledItemType, seasons, publish, loader,
   )
 
   suspend fun loadEpisodes(
@@ -77,51 +86,116 @@ internal object EmbyDetailCache {
 internal fun rememberDetailPage(server: EmbyServer, seriesId: String, seasonId: String): PagedList<EmbyItem> =
   rememberBrowsePage(server, EmbyDetailQueries.episodes(seriesId, seasonId))
 
+internal suspend fun BrowseResultCache.loadScreenDetail(
+  owner: String,
+  itemId: String,
+  force: Boolean,
+  isCurrent: () -> Boolean,
+  pulledItemType: String? = null,
+  seasons: EmbySeriesSeasons? = null,
+  publish: (EmbyItem) -> Unit,
+  loader: suspend () -> EmbyItem,
+) {
+  fun validate(item: EmbyItem): EmbyItem {
+    require(item.Id == itemId) { "媒体 ID 不匹配" }
+    require(pulledItemType == null || item.Type.equals(pulledItemType, ignoreCase = true)) { "媒体类型已变化" }
+    return EmbyItemPolicy.requireSupported(item)
+  }
+
+  val seriesSeasons = if (pulledItemType.equals("Series", ignoreCase = true)) requireNotNull(seasons) else null
+  ensureDetailCurrent(isCurrent)
+  val detail = validate(load(owner, EmbyDetailQueries.detail(itemId), force || pulledItemType != null) {
+    val loaded = validate(loader())
+    ensureDetailCurrent(isCurrent)
+    loaded
+  })
+  ensureDetailCurrent(isCurrent)
+  publish(detail)
+  // Called directly by the pull gesture, not via an effect keyed on the metadata DTO.
+  seriesSeasons?.refresh(force = true)
+}
+
 @Composable
-internal fun rememberCachedItems(server: EmbyServer, query: String): CachedItemsState {
-  val owner = EmbyBrowseCache.owner(server)
-  val key = "items:$query"
-  val cached = EmbyBrowseCache.results.peek<List<EmbyItem>>(owner, key)
-  return remember(owner, key) {
-    CachedItemsState(
-      initial = cached.orEmpty(),
-      initiallyLoaded = cached != null,
-      onChanged = { items -> EmbyBrowseCache.results.put(owner, key, items) },
+internal fun rememberSeriesSeasons(item: EmbyItem?, server: EmbyServer?, viewModel: EmbyViewModel): EmbySeriesSeasons? {
+  val seriesId = item?.takeIf { it.Type.equals("Series", ignoreCase = true) }?.Id ?: return null
+  if (server == null) return null
+  return remember(seriesId, server, viewModel) {
+    EmbySeriesSeasons(
+      cache = EmbyBrowseCache.results,
+      owner = EmbyBrowseCache.owner(server),
+      seriesId = seriesId,
+      isCurrent = { viewModel.currentServer.value == server },
+      loadPage = { offset, limit -> viewModel.loadSeasons(server, seriesId, startIndex = offset, limit = limit) },
     )
   }
 }
 
-internal class CachedItemsState(
-  initial: List<EmbyItem>,
-  initiallyLoaded: Boolean,
-  private val onChanged: (List<EmbyItem>) -> Unit,
+internal class EmbySeriesSeasons(
+  private val cache: BrowseResultCache,
+  private val owner: String,
+  seriesId: String,
+  private val isCurrent: () -> Boolean,
+  private val loadPage: suspend (Int, Int) -> EmbyItemsPage,
 ) {
-  var items by androidx.compose.runtime.mutableStateOf(initial)
+  private val query = "items:${EmbyDetailQueries.seasons(seriesId)}"
+  private val cached = cache.peek<List<EmbyItem>>(owner, query)
+  private var generation = 0L
+  var items by mutableStateOf(cached.orEmpty())
     private set
-  var loading by androidx.compose.runtime.mutableStateOf(!initiallyLoaded)
+  var loading by mutableStateOf(cached == null)
     private set
-  var refreshing by androidx.compose.runtime.mutableStateOf(false)
+  var error by mutableStateOf<String?>(null)
     private set
-  var error by androidx.compose.runtime.mutableStateOf<String?>(null)
-    private set
-  var loaded by androidx.compose.runtime.mutableStateOf(initiallyLoaded)
+  var loaded by mutableStateOf(cached != null)
     private set
 
-  suspend fun refresh(loader: suspend () -> List<EmbyItem>) {
-    val hadSnapshot = loaded
-    if (hadSnapshot) refreshing = true else loading = true
+  suspend fun refresh(force: Boolean) {
+    ensureDetailCurrent(isCurrent)
+    val request = ++generation
+    loading = !loaded
     error = null
     try {
-      items = loader()
-      loaded = true
-      onChanged(items)
-    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+      val result = cache.load(owner, query, force) { loadAllPages() }
+      ensureDetailCurrent(isCurrent)
+      if (request == generation) {
+        items = result
+        loaded = true
+      }
+    } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Exception) {
-      error = failure.message ?: "加载失败"
+      ensureDetailCurrent(isCurrent)
+      if (request == generation) error = failure.message ?: "加载失败"
     } finally {
-      loading = false
-      refreshing = false
+      if (request == generation) loading = false
     }
   }
+
+  private suspend fun loadAllPages(): List<EmbyItem> {
+    val seasons = mutableListOf<EmbyItem>()
+    var offset = 0
+    repeat(50) {
+      ensureDetailCurrent(isCurrent)
+      val page = loadPage(offset, PAGE_SIZE)
+      ensureDetailCurrent(isCurrent)
+      seasons.addAll(page.items)
+      offset += page.consumedCount
+      if (page.consumedCount == 0 ||
+        (page.totalCount > 0 && offset >= page.totalCount) ||
+        (page.totalCount <= 0 && page.consumedCount < PAGE_SIZE)
+      ) {
+        return seasons.distinctBy { it.Id }
+      }
+    }
+    kotlin.error("季列表分页未完成")
+  }
+
+  companion object {
+    private const val PAGE_SIZE = 50
+  }
+}
+
+private suspend fun ensureDetailCurrent(isCurrent: () -> Boolean) {
+  currentCoroutineContext().ensureActive()
+  if (!isCurrent()) throw CancellationException("当前服务器已变化")
 }

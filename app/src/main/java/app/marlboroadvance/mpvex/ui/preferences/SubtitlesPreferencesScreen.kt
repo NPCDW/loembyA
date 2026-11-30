@@ -44,7 +44,6 @@ import app.marlboroadvance.mpvex.preferences.SubtitlesPreferences
 import app.marlboroadvance.mpvex.preferences.preference.collectAsState
 import app.marlboroadvance.mpvex.presentation.Screen
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
-import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
 import app.marlboroadvance.mpvex.ui.utils.LocalBackStack
 import app.marlboroadvance.mpvex.utils.media.copyFontsFromDirectory
 import app.marlboroadvance.mpvex.utils.media.loadCustomFontEntries
@@ -265,15 +264,12 @@ object SubtitlesPreferencesScreen : Screen {
                           style = MaterialTheme.typography.bodyMedium,
                           color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                      } else {
-                        if (fontCount > 0) {
-                          Text(
-                            stringResource(R.string.fonts_loaded, fontCount),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                          )
-                        }
-                        PullRefreshHint()
+                      } else if (fontCount > 0) {
+                        Text(
+                          stringResource(R.string.fonts_loaded, fontCount),
+                          style = MaterialTheme.typography.bodySmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        )
                       }
                     }
 

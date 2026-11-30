@@ -667,14 +667,6 @@
   <string name="cine_nav_history">历史</string>
   <string name="cine_nav_local">本地</string>
   <string name="cine_nav_network">网络</string>
-  <string name="cine_drawer_section_media">媒体</string>
-  <string name="cine_drawer_section_system">系统</string>
-  <string name="cine_drawer_downloads">下载管理</string>
-  <string name="cine_drawer_offline">离线内容</string>
-  <string name="cine_drawer_discover">猜你喜欢 / 连播</string>
-  <string name="cine_drawer_collections">合集</string>
-  <string name="cine_drawer_server_manage">Emby 服务器维护</string>
-  <string name="cine_drawer_settings">设置</string>
   <string name="cine_search_hint">搜索影片、演员、合集</string>
   <string name="cine_search_prompt_title">搜索全部媒体库</string>
   <string name="cine_search_prompt_desc">电影、剧集、单集与演员，跨所有媒体库检索</string>
@@ -785,10 +777,10 @@
   <string name="cine_action_more_directed">更多 %1$s 执导的作品</string>
   <string name="cine_action_more_directed_unknown">更多该导演的作品</string>
   <string name="emby_section_libraries">媒体库</string>
+  <string name="emby_library_visibility">媒体库显示</string>
   <string name="emby_section_resume">继续观看</string>
   <string name="emby_section_latest">最新加入</string>
   <string name="emby_section_mix">随便看看</string>
   <string name="emby_action_refresh_batch">换一批</string>
-  <string name="emby_action_more">更多</string>
   <string name="emby_search_scope_here">仅本目录</string>
 </resources>

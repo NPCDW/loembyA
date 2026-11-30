@@ -617,7 +617,7 @@ class EmbyRepository(
     EmbyClient.getRandomItems(sessionServer(server), parentId, includeItemTypes, limit, isFavorite)
   }
 
-  // ─── 服务端相似推荐 / 即混 / 续播 ───
+  // ─── 服务端相似推荐 ───
 
   /** 相似推荐（服务端算法）。返回的是分页壳，用 [EmbyItemsResult.Items] 取。 */
   suspend fun getSimilarItems(
@@ -629,48 +629,6 @@ class EmbyRepository(
     excludeIdList: List<String>? = null,
   ): EmbyItemsResult = withContext(Dispatchers.IO) {
     EmbyClient.getSimilarItems(sessionServer(server), itemId, limit, includeItemTypes, mediaTypes, excludeIdList)
-  }
-
-  /** 即混（服务端基于种子自动续播一批）。 */
-  suspend fun getInstantMixItems(
-    server: EmbyServer,
-    itemId: String,
-    limit: Int = 20,
-    includeItemTypes: List<String>? = listOf("Movie", "Series"),
-    mediaTypes: List<String>? = listOf("Video"),
-    filters: List<String>? = null,
-  ): EmbyItemsResult = withContext(Dispatchers.IO) {
-    EmbyClient.getInstantMixItems(sessionServer(server), itemId, limit, includeItemTypes, mediaTypes, filters)
-  }
-
-  /** 续播列表。服务端没开「剧集自动续播」时会是空列表。 */
-  suspend fun getNextUpItems(
-    server: EmbyServer,
-    limit: Int = 20,
-    seriesId: String? = null,
-  ): EmbyItemsResult = withContext(Dispatchers.IO) {
-    EmbyClient.getNextUpItems(sessionServer(server), limit, seriesId)
-  }
-
-  // ─── 合集（BoxSet）───
-  // ⚠️ REST 路径是 `/Collections` 不是 `/BoxSets`（那是 Jellyfin 的命名），
-  // 且参数名一律 `Ids`。详见 [EmbyClient] 5.7 节。
-
-  suspend fun getCollections(
-    server: EmbyServer,
-    startIndex: Int = 0,
-    limit: Int = 100,
-  ): EmbyItemsResult = withContext(Dispatchers.IO) {
-    EmbyClient.getCollections(sessionServer(server), startIndex, limit)
-  }
-
-  suspend fun getCollectionItems(
-    server: EmbyServer,
-    collectionId: String,
-    startIndex: Int = 0,
-    limit: Int = 100,
-  ): EmbyItemsResult = withContext(Dispatchers.IO) {
-    EmbyClient.getCollectionItems(sessionServer(server), collectionId, startIndex, limit)
   }
 
   /** Read existing display preferences; Android never persists them remotely. */

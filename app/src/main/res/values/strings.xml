@@ -663,14 +663,6 @@
   <string name="cine_nav_history">History</string>
   <string name="cine_nav_local">Local</string>
   <string name="cine_nav_network">Network</string>
-  <string name="cine_drawer_section_media">Media</string>
-  <string name="cine_drawer_section_system">System</string>
-  <string name="cine_drawer_downloads">Downloads</string>
-  <string name="cine_drawer_offline">Offline</string>
-  <string name="cine_drawer_discover">Discover / Mix</string>
-  <string name="cine_drawer_collections">Collections</string>
-  <string name="cine_drawer_server_manage">Emby Servers</string>
-  <string name="cine_drawer_settings">Settings</string>
   <string name="cine_search_hint">Search movies, actors, collections</string>
   <string name="cine_search_prompt_title">Search your library</string>
   <string name="cine_search_prompt_desc">Movies, series, episodes and actors across every library</string>
@@ -781,10 +773,10 @@
   <string name="cine_action_more_directed">More directed by %1$s</string>
   <string name="cine_action_more_directed_unknown">More from the director</string>
   <string name="emby_section_libraries">Libraries</string>
+  <string name="emby_library_visibility">Library visibility</string>
   <string name="emby_section_resume">Continue watching</string>
   <string name="emby_section_latest">Recently added</string>
   <string name="emby_section_mix">Surprise me</string>
   <string name="emby_action_refresh_batch">Shuffle</string>
-  <string name="emby_action_more">More</string>
   <string name="emby_search_scope_here">This folder</string>
 </resources>

@@ -46,7 +46,6 @@ import app.marlboroadvance.mpvex.domain.postgres.SharedConfigurationSection
 import app.marlboroadvance.mpvex.domain.postgres.SharedConfigurationServerSnapshot
 import app.marlboroadvance.mpvex.presentation.Screen
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
-import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
 import app.marlboroadvance.mpvex.ui.utils.LocalBackStack
 import kotlinx.serialization.Serializable
 import org.koin.compose.koinInject
@@ -133,10 +132,7 @@ private fun SharedConfigurationPreferencesContent(viewModel: SharedConfiguration
           }
         } else if (!state.loading && state.error == null) {
           item(key = "empty") {
-            PreferenceCard {
-              ReadOnlyInformationRow("共享配置", "尚未读取")
-              PullRefreshHint(Modifier.padding(horizontal = 16.dp))
-            }
+            PreferenceCard { ReadOnlyInformationRow("共享配置", "尚未读取") }
           }
         }
       }
@@ -261,7 +257,6 @@ private fun ErrorCard(failure: PostgresFailure, hasSnapshot: Boolean) {
         color = MaterialTheme.colorScheme.error,
         style = MaterialTheme.typography.bodyMedium,
       )
-      if (!hasSnapshot) PullRefreshHint()
     }
   }
 }

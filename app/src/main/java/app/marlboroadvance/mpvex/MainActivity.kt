@@ -476,9 +476,9 @@ class MainActivity : ComponentActivity() {
    */
   @Composable
   fun Navigator() {
-    // 两层导航使用新保存域，避免旧底栏和内层路由恢复到错误的入口。
+    // Reset old saved stacks before Nav3 decodes the removed standalone Discover and Collection routes.
     val navigationState = rememberSaveableStateHolder()
-    navigationState.SaveableStateProvider("media-navigation-v3") {
+    navigationState.SaveableStateProvider("media-navigation-v4") {
       MediaNavigator()
     }
   }

@@ -4,7 +4,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 
 import app.marlboroadvance.mpvex.ui.browser.emby.components.LocalEmbyImageServer
 
-import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Box
@@ -13,30 +12,18 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tv
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,7 +31,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,7 +39,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,21 +59,16 @@ import app.marlboroadvance.mpvex.preferences.BrowserPreferences
 import app.marlboroadvance.mpvex.preferences.preference.collectAsState
 import app.marlboroadvance.mpvex.ui.browser.LocalNavigationBarHeight
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbyLibraryCard
-import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbyLibraryOrderDialog
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbyLibraryVisibilityMenu
-import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbyMaintainButton
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbyPosterCard
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbySectionHeader
-import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbySkeletonGrid
 import app.marlboroadvance.mpvex.ui.browser.emby.components.OopsErrorAnimation
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbySkeletonHome
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbyWideCard
 import app.marlboroadvance.mpvex.ui.browser.emby.discover.SimilarRecommendationViewModel
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
-import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
-import kotlin.math.roundToInt
 
 /**
  * Emby 首页。
@@ -102,38 +82,21 @@ import kotlin.math.roundToInt
  *
  * @param onOpenLibrary 点击媒体库入口（下钻到库内）
  * @param onOpenDetail 长按媒体项：打开详情页
- * @param onManageServers 打开 Emby 服务器维护（顶栏用 Emby 官方图标标识）
- * @param onOpenSettings 打开 App 设置页（顶栏齿轮）
+ * @param onBackToServers 返回服务器列表
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EmbyHomeScreen(
   onOpenLibrary: (EmbyItem) -> Unit,
   onOpenDetail: (EmbyItem) -> Unit,
-  onManageServers: () -> Unit,
-  onOpenSettings: () -> Unit,
-  onBackToServers: (() -> Unit)? = null,
-  /**
-   * 打开「猜你喜欢 / 即混」独立页（清单 #14）。
-   *
-   * 同样只传回调不自己 push：导航栈在 [MainScreen] 手里。
-   */
-  onOpenDiscover: () -> Unit = {},
-  /**
-   * 打开「合集」管理页（清单 #15）。
-   *
-   * 合集浏览使用独立入口，不修改服务端媒体内容。
-   */
-  onOpenCollections: () -> Unit = {},
+  onBackToServers: () -> Unit,
 ) {
   val context = LocalContext.current
   val viewModel: EmbyViewModel = viewModel(
     factory = EmbyViewModel.factory(context.applicationContext as android.app.Application),
   )
 
-  // 「随便看看」区块用的推荐 ViewModel（清单 #14 的一部分）。
-  // 首页只取**即混**这一块 —— 它不需要用户先选种子（没有种子时退化成随机一批），
-  // 相似推荐和续播仍然留在独立页：前者要挑种子，后者首页已经有「继续观看」了。
+  // 「随便看看」使用服务器随机推荐。
   val mixViewModel: SimilarRecommendationViewModel = viewModel(
     factory = SimilarRecommendationViewModel.factory(
       context.applicationContext as android.app.Application,
@@ -171,9 +134,6 @@ fun EmbyHomeScreen(
     onDispose { homeLifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
-  // 顶栏「更多」菜单（猜你喜欢 / 合集）
-  var moreMenuExpanded by remember { mutableStateOf(false) }
-
   // ── 下拉刷新 ──
   // 首页是「媒体库 + 继续观看 + 最新加入」三块的组合，服务端上新了片子不会自己冒出来，
   // 所以要给用户一个手动重拉的入口。刷新期间转圈一直转到这批请求真的回来（refreshHomeAndWait），
@@ -196,14 +156,6 @@ fun EmbyHomeScreen(
     if (resumeLeadId != null) resumeRowState.scrollToItem(0)
   }
 
-  // 长按媒体库卡片 → 通知服务器扫描该库（异步任务，只发指令不等结果）
-  val scanScope = rememberCoroutineScope()
-  // 长按选中的媒体库：非空时弹操作框，用户点「扫描媒体库」后才真的发请求
-  /** 长按位置（root 坐标）：菜单锚在手指旁边展开 */
-  var menuAnchor by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-
-  // 长按「继续观看」卡片 → 弹确认框，确认后从服务器与本机列表一起移除
-
   // ── 媒体库的置顶 / 顺序号 ──
   // 两条偏好都按服务器分开存，切换服务器时各用各的；用 serverId（没服务器时取 0）
   // 当 remember 的键，切服务器会重新取到那个服务器自己的偏好。
@@ -225,13 +177,10 @@ fun EmbyHomeScreen(
     LibraryOrdering.sortLibraries(libraries, pins, numbers)
   }
   // 首页那一眼真正要摆出来的：全部有序库 **减去**被隐藏的。
-  // ⚠️ 隐藏只是**首页这一处**的过滤，「调整顺序号」弹窗和长按菜单仍传 orderedLibraries
-  //   （全部）—— 否则被隐藏的库就再也没法取消隐藏了。
+  // 只有卡片行过滤隐藏库，显示菜单仍列出全部库。
   val visibleLibraries = remember(orderedLibraries, hiddenIds) {
     orderedLibraries.filterNot { it.Id != null && it.Id in hiddenIds }
   }
-  // 长按顶栏 Emby 图标弹出的「媒体库显示 / 隐藏」小菜单
-  var visibilityMenuExpanded by remember { mutableStateOf(false) }
 
   // 新出现的媒体库（服务端新加了库 / 换了服务器）补一个序号，落在队尾。
   // 只在真的缺号时才写盘，避免每次重组都往偏好里塞一遍同样的值。
@@ -249,13 +198,13 @@ fun EmbyHomeScreen(
     val current = server ?: return@LaunchedEffect
     if (serverId == 0L) return@LaunchedEffect
     viewModel.awaitHomeLoaded()
-    mixViewModel.loadMix(current, seed = null, limit = SimilarRecommendationViewModel.HOME_MIX_COUNT)
+    mixViewModel.loadMix(current)
   }
 
   Column(modifier = Modifier.fillMaxSize()) {
     TopAppBar(
       navigationIcon = {
-        if (onBackToServers != null) IconButton(onClick = onBackToServers) {
+        IconButton(onClick = onBackToServers) {
           Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.app_back_to_servers))
         }
       },
@@ -264,9 +213,6 @@ fun EmbyHomeScreen(
           Text(
             text = server?.name ?: "Emby",
             style = MaterialTheme.typography.titleLarge,
-            // ⚠️ 服务器名是用户自己起的，长度不可控（默认还带「未登录」第二行）。
-            //   TopAppBar 的 actions 会挤占标题宽度，名字长就该**省略**而不是
-            //   硬撑把顶栏撑开 —— 单行 + Ellipsis 才不会把按钮挤出可视区。
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
@@ -278,76 +224,6 @@ fun EmbyHomeScreen(
               maxLines = 1,
             )
           }
-        }
-      },
-      actions = {
-        // ⚠️ **这里原来还有一个 `Icons.Default.Dns`「切换服务器」按钮，已删**。
-        //   切服务器在服务器管理页里本来就能做，而顶栏每个图标都在挤压标题里的
-        //   **服务器名称**（用户反馈「服务器名称都放不下了」）⇒ 不如把这个位置还给标题。
-        //   需要切换时：Emby 维护 → 服务器管理。
-        // Emby 维护：用官方 Emby 图标（品牌绿），与下方齿轮明确区分。
-        // 同理常驻顶栏 —— 服务器掉线、认证过期、任务异常都得从这里处理。
-        // **长按**这个图标弹「媒体库显示」小菜单（勾选决定首页媒体库横滑里显示哪些）。
-        // 复用长按媒体库卡片那套 `DropdownMenu` 版式，两个长按菜单看起来是同一家族。
-        // 单击照旧进服务器维护 —— 长按是额外的一层，不改动原有的单击语义。
-        Box {
-          EmbyMaintainButton(
-            onClick = onManageServers,
-            onLongClick = { visibilityMenuExpanded = true },
-          )
-          // 列的是**全部**已排序库（不是 visibleLibraries）：被隐藏的那几个也得
-          // 出现在菜单里，否则用户没法把它们勾回来。
-          EmbyLibraryVisibilityMenu(
-            expanded = visibilityMenuExpanded,
-            libraries = orderedLibraries,
-            hiddenIds = hiddenIds,
-            onToggle = { id ->
-              val next = if (id in hiddenIds) hiddenIds - id else hiddenIds + id
-              hiddenPreference.set(LibraryOrdering.serializePins(next.toList()))
-            },
-            // 全部勾选 = 一个都不隐藏（写空串，回到默认）
-            onSelectAll = { hiddenPreference.set("") },
-            // 全部取消 = 全部隐藏
-            onDeselectAll = {
-              hiddenPreference.set(
-                LibraryOrdering.serializePins(libraries.mapNotNull { it.Id }),
-              )
-            },
-            onDismissRequest = { visibilityMenuExpanded = false },
-          )
-        }
-        // ── 更多（清单：顶栏精简）────────────────────────────────────
-        // 低频的只读推荐和合集浏览集中到更多菜单，保留服务器名称空间。
-        Box {
-          IconButton(onClick = { moreMenuExpanded = true }) {
-            Icon(Icons.Default.MoreVert, contentDescription = "更多功能")
-          }
-          DropdownMenu(
-            expanded = moreMenuExpanded,
-            onDismissRequest = { moreMenuExpanded = false },
-          ) {
-            DropdownMenuItem(
-              text = { Text("猜你喜欢 / 连播") },
-              leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
-              onClick = {
-                moreMenuExpanded = false
-                onOpenDiscover()
-              },
-            )
-            DropdownMenuItem(
-              text = { Text("合集") },
-              leadingIcon = { Icon(Icons.Default.Album, contentDescription = null) },
-              onClick = {
-                moreMenuExpanded = false
-                onOpenCollections()
-              },
-            )
-            }
-        }
-        // 设置：放在最后且永不折叠 —— 用户要的就是「设置按钮别再被挤没」。
-        // 播放器 / 外观 / 解码等偏好都在这里。
-        IconButton(onClick = onOpenSettings) {
-          Icon(Icons.Default.Settings, contentDescription = "设置")
         }
       },
     )
@@ -382,27 +258,49 @@ fun EmbyHomeScreen(
                 } else {
                   stringResource(R.string.emby_shared_empty)
                 },
-                buttonText = stringResource(R.string.cine_drawer_server_manage),
-                onAction = onManageServers,
+                buttonText = stringResource(R.string.app_nav_servers),
+                onAction = onBackToServers,
               )
             }
 
-            visibleLibraries.isEmpty() && resumeItems.isEmpty() && latestItems.isEmpty() && mixItems.isEmpty() -> item {
+            orderedLibraries.isEmpty() && resumeItems.isEmpty() && latestItems.isEmpty() && mixItems.isEmpty() -> item {
               ClassicPullRefreshEmptyState(message = "这个服务器上还没有可显示的媒体")
             }
 
             else -> {
-              item(key = "home-refresh-hint") { ClassicPullRefreshListHint() }
-              // ⚠️ 用 visibleLibraries 而不是 libraries：被长按菜单隐藏掉的库
-              //   连「媒体库」这个区块标题一起收掉（全隐藏时整块消失是预期行为）。
-              // ⚠️ 聚合库不参与「隐藏」：它是本 App 本地的定义，没有服务端扫描之类的
-              //   副作用，也没有「隐藏一个库」的用户心智；要收起来去管理页删。
-              if (visibleLibraries.isNotEmpty()) {
-                item {
+              // 全部隐藏时仍保留标题和显示菜单，方便重新勾选。
+              if (orderedLibraries.isNotEmpty()) {
+                item(key = "libraries-header") {
+                  var visibilityMenuExpanded by remember { mutableStateOf(false) }
                   EmbySectionHeader(
                     title = stringResource(R.string.emby_section_libraries),
                     modifier = Modifier.padding(top = 10.dp),
+                    action = {
+                      Box {
+                        SectionActionPill(onClick = { visibilityMenuExpanded = true }) {
+                          Text(stringResource(R.string.emby_library_visibility))
+                        }
+                        EmbyLibraryVisibilityMenu(
+                          expanded = visibilityMenuExpanded,
+                          libraries = orderedLibraries,
+                          hiddenIds = hiddenIds,
+                          onToggle = { id ->
+                            val next = if (id in hiddenIds) hiddenIds - id else hiddenIds + id
+                            hiddenPreference.set(LibraryOrdering.serializePins(next.toList()))
+                          },
+                          onSelectAll = { hiddenPreference.set("") },
+                          onDeselectAll = {
+                            hiddenPreference.set(LibraryOrdering.serializePins(orderedLibraries.mapNotNull { it.Id }))
+                          },
+                          onDismissRequest = { visibilityMenuExpanded = false },
+                        )
+                      }
+                    },
                   )
+                }
+              }
+              if (visibleLibraries.isNotEmpty()) {
+                item(key = "libraries-row") {
                   LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -421,9 +319,6 @@ fun EmbyHomeScreen(
                         // 发出去撤不回来，所以不直接执行，先让用户确认
                       )
                     }
-                    // 聚合库卡片：与真实库并列，排在其后。
-                    // 图标用 Layers（与真实库的 PhotoLibrary / Tv 明显错开），
-                    // 角标写「N 库聚合」—— 用户明确要求「一眼能看出这是聚合库」。
                   }
                 }
               }
@@ -490,19 +385,8 @@ fun EmbyHomeScreen(
                   EmbySectionHeader(
                     title = stringResource(R.string.emby_section_mix),
                     action = {
-                      Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                      ) {
-                        SectionActionPill(onClick = {
-                          val current = server ?: return@SectionActionPill
-                          mixViewModel.loadMix(
-                            current, seed = null, limit = SimilarRecommendationViewModel.HOME_MIX_COUNT,
-                          )
-                        }) { Text(stringResource(R.string.emby_action_refresh_batch)) }
-                        SectionActionPill(onClick = onOpenDiscover) {
-                          Text(stringResource(R.string.emby_action_more))
-                        }
+                      SectionActionPill(onClick = { mixViewModel.loadMix(currentServer) }) {
+                        Text(stringResource(R.string.emby_action_refresh_batch))
                       }
                     },
                   )
@@ -564,11 +448,6 @@ fun EmbyEmptyState(
   }
 }
 
-@Composable
-internal fun ClassicPullRefreshListHint() {
-  PullRefreshHint(Modifier.fillMaxWidth().wrapContentWidth().padding(vertical = 8.dp))
-}
-
 /** Full-page Classic states use the pull action; any button here is for a different action. */
 @Composable
 internal fun ClassicPullRefreshEmptyState(
@@ -577,10 +456,8 @@ internal fun ClassicPullRefreshEmptyState(
   isError: Boolean = false,
   buttonText: String? = null,
   onAction: (() -> Unit)? = null,
-  showHint: Boolean = true,
 ) {
   EmbyEmptyStateContent(message, modifier, isError) {
-    if (showHint) PullRefreshHint()
     if (buttonText != null && onAction != null) {
       Button(onClick = onAction) { Text(buttonText) }
     }
@@ -655,7 +532,7 @@ fun EmbyErrorBanner(
 }
 
 /**
- * 分区标题右侧的小操作钮（「换一批」「更多」）。
+ * 分区标题右侧的小操作钮（「换一批」「媒体库显示」）。
  *
  * 形态：胶囊 + 主题色 12% 底 + 主题色文字，**无描边**。
  * - 不用描边钮（`OutlinedButton`）：在这个位置读起来像「一个带框的输入框」，

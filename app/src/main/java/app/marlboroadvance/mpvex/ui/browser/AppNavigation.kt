@@ -35,9 +35,9 @@ enum class AppLayer(val tabs: List<AppTab>) {
 }
 
 @Composable
-internal fun OuterTabContent(tab: AppTab, onOpenSettings: () -> Unit) {
+internal fun OuterTabContent(tab: AppTab) {
   when (tab) {
-    AppTab.Servers -> EmbyServerSelectionScreen(showBack = false, onOpenSettings = onOpenSettings)
+    AppTab.Servers -> EmbyServerSelectionScreen(showBack = false)
     AppTab.AggregateSearch -> EmbySearchScreen(aggregate = true)
     AppTab.History -> PlaybackHistoryScreen()
     AppTab.Settings -> PreferencesContent(showBack = false)

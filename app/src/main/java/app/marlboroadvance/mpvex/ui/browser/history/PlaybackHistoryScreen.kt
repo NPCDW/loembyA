@@ -60,7 +60,6 @@ import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import app.marlboroadvance.mpvex.domain.postgres.PostgresPlaybackHistoryFilters
 import app.marlboroadvance.mpvex.domain.postgres.PostgresPlaybackHistoryRow
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
-import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
 import app.marlboroadvance.mpvex.ui.browser.LocalNavigationBarHeight
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbyServerIcon
 import app.marlboroadvance.mpvex.ui.browser.emby.embyPostgresErrorResource
@@ -149,10 +148,7 @@ internal fun PlaybackHistoryScreen() {
           }
         }
         state.error?.let { failure -> item(key = "error") {
-          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(stringResource(embyPostgresErrorResource(failure)), color = MaterialTheme.colorScheme.error)
-            PullRefreshHint()
-          }
+          Text(stringResource(embyPostgresErrorResource(failure)), color = MaterialTheme.colorScheme.error)
         } }
         when (val mark = state.markState) {
           is PlaybackHistoryMarkState.Failed -> item(key = "mark-error") {
@@ -186,7 +182,6 @@ internal fun PlaybackHistoryScreen() {
           Column(Modifier.fillMaxWidth().padding(vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Icon(Icons.Rounded.History, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(stringResource(R.string.pg_history_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            PullRefreshHint()
           }
         }
         items(state.rows, key = { it.key }) { row ->

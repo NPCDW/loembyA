@@ -57,7 +57,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
-import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshStateContent
 import app.marlboroadvance.mpvex.domain.emby.EmbyItem
 import app.marlboroadvance.mpvex.domain.emby.EmbyItemPolicy
@@ -325,14 +324,7 @@ internal fun LegacySeasonLibraryContent(
     ) {
       if (failed) {
         PullRefreshStateContent {
-          Column(
-            modifier = Modifier.align(Alignment.Center),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            Text("加载失败", color = MaterialTheme.colorScheme.error)
-            PullRefreshHint()
-          }
+          Text("加载失败", modifier = Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.error)
         }
       } else {
         CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))

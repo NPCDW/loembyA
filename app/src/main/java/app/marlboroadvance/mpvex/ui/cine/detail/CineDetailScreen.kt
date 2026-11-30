@@ -58,13 +58,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import app.marlboroadvance.mpvex.R
 import app.marlboroadvance.mpvex.domain.emby.EmbyClient
 import app.marlboroadvance.mpvex.domain.emby.EmbyItem
-import app.marlboroadvance.mpvex.domain.emby.EmbyItemPolicy
 import app.marlboroadvance.mpvex.domain.emby.EmbyPerson
 import app.marlboroadvance.mpvex.domain.emby.EmbyRepository
 import app.marlboroadvance.mpvex.domain.emby.EmbyTicks
 import app.marlboroadvance.mpvex.domain.emby.displayTitle
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
-import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshStateContent
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyDetailCache
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyDetailScreen
@@ -75,6 +73,7 @@ import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbySeriesDetailCont
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbySeasonDetailContent
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbyMediaDetailContent
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyTagItemsScreen
+import app.marlboroadvance.mpvex.ui.browser.emby.rememberSeriesSeasons
 import app.marlboroadvance.mpvex.ui.browser.emby.replaceTopEmbyDetailEntry
 import app.marlboroadvance.mpvex.ui.browser.emby.components.rememberDominantColor
 import app.marlboroadvance.mpvex.ui.browser.emby.discover.SimilarRecommendationViewModel
@@ -157,7 +156,9 @@ fun CineDetailScreen(
   }
   var loading by remember(itemId, initialServer) { mutableStateOf(item == null) }
   var error by remember(itemId, initialServer) { mutableStateOf<String?>(null) }
-  val isRefreshing = remember { mutableStateOf(false) }
+  val isRefreshing = remember(itemId, initialServer) { mutableStateOf(false) }
+  var movieRefreshRevision by remember(itemId, initialServer) { mutableIntStateOf(0) }
+  val seriesSeasons = rememberSeriesSeasons(item, initialServer, viewModel)
 
   var episodes by remember(itemId) { mutableStateOf<List<EmbyItem>>(emptyList()) }
   var children by remember(itemId) { mutableStateOf<List<EmbyItem>>(emptyList()) }
@@ -175,27 +176,29 @@ fun CineDetailScreen(
   // ── 更多菜单（= 完整功能集） ──
   val actionSheet = rememberCineActionSheetState()
 
-  suspend fun load(force: Boolean = false) {
+  suspend fun load(force: Boolean = false, pulledItemType: String? = null) {
     val hadItem = item != null
     if (!hadItem) loading = true
     try {
       val current = viewModel.currentServerOrAwait() ?: return
-      // Direct detail routes must pass the browse/play policy before exposing any actions.
-      val loaded = EmbyDetailCache.loadItem(current, itemId, force) {
-        viewModel.loadItemDetail(current, itemId).also { EmbyItemPolicy.requireSupported(it) }
-      }
-      currentCoroutineContext().ensureActive()
-      item = loaded
-      error = null
+      if (initialServer != null && current != initialServer) return
+      EmbyDetailCache.loadScreenItem(
+        server = current,
+        itemId = itemId,
+        force = force,
+        isCurrent = { viewModel.currentServer.value == current },
+        pulledItemType = pulledItemType,
+        seasons = seriesSeasons,
+        publish = { loaded ->
+          item = loaded
+          if (pulledItemType == "movie") movieRefreshRevision++
+          error = null
+        },
+      ) { viewModel.loadItemDetail(current, itemId) }
     } catch (failure: CancellationException) {
       throw failure
     } catch (failure: Exception) {
-      if (!hadItem) {
-        item = null
-        episodes = emptyList()
-        children = emptyList()
-        error = failure.message ?: errorTitle
-      }
+      if (!hadItem) error = failure.message ?: errorTitle
     } finally {
       loading = false
     }
@@ -259,7 +262,7 @@ fun CineDetailScreen(
 
   // 从播放器返回：进度是异步上报的，延迟 800ms 等落库再拉，否则进度条停在旧值
   val lifecycleOwner = LocalLifecycleOwner.current
-  DisposableEffect(lifecycleOwner, itemId) {
+  DisposableEffect(lifecycleOwner, itemId, initialServer) {
     var initialResume = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
     var resumeRefresh: kotlinx.coroutines.Job? = null
     val observer = LifecycleEventObserver { _, event ->
@@ -340,10 +343,11 @@ fun CineDetailScreen(
   // 组件依旧只读 CineTheme.colors —— 没有一处散着写色值。
   // 弹层（功能菜单 / 外部播放器选择）刻意留在 provider 之外：它们不是「这部片的页面」。
   CompositionLocalProvider(LocalCineColors provides colors) {
+    val pulledItemType = item?.Type?.lowercase()?.takeIf { server != null && (it == "movie" || it == "series") }
     PullRefreshBox(
       isRefreshing = isRefreshing,
-      onRefresh = { load(force = true) },
-      enabled = item == null && !loading,
+      onRefresh = { load(force = true, pulledItemType = pulledItemType) },
+      enabled = !loading && (item == null || pulledItemType != null),
       modifier = modifier
         .fillMaxSize()
         .background(colors.surface),
@@ -362,9 +366,6 @@ fun CineDetailScreen(
           title = errorTitle,
           description = error,
           isError = true,
-        )
-        PullRefreshHint(
-          modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 24.dp),
         )
       }
 
@@ -400,6 +401,7 @@ fun CineDetailScreen(
               item = loaded,
               server = currentServer,
               viewModel = viewModel,
+              seasonState = requireNotNull(seriesSeasons),
               listState = listState,
               showBackButton = false,
               modifier = Modifier.cineHazeSource(LocalCineHaze.current),
@@ -435,6 +437,7 @@ fun CineDetailScreen(
               server = currentServer,
               viewModel = viewModel,
               detailEntryId = detailEntryId,
+              movieRefreshRevision = movieRefreshRevision,
               modifier = Modifier,
               onBack = { backStack.removeLastOrNull() },
               onOpenEpisode = replaceEpisode,

@@ -52,20 +52,6 @@ data class EmbyItemsResult(
 )
 
 /**
- * 新建合集的结果（`POST /Collections` 的响应）。
- *
- * ⚠️ 服务端在这条路径上返回的字段很不稳定：有的部署只回 `Id`，
- * 有的连 `Id` 都不回（只在 `Location` 头里给新资源地址）。
- * 所以 [Id] 允许为 null —— 调用方**必须**处理「建了但拿不到 Id」这种情况，
- * 典型做法是提示用户「已创建，请刷新列表」而不是当成失败。
- */
-@Serializable
-data class EmbyCollectionCreationResult(
-  val Id: String? = null,
-  val Name: String? = null,
-)
-
-/**
  * 一条在线字幕候选（`GET /Items/{Id}/RemoteSearch/Subtitles/{Language}` 返回的元素）。
  *
  * ## 字段名大小写是「坑」

@@ -20,7 +20,6 @@
     <string name="emby_shared_no_usable_server">共享服务器已配置，但当前没有已选中且可用的连接。请进入服务器管理检查停用状态及无效的线路或反向代理引用。</string>
     <string name="emby_servers_title">服务器</string>
     <string name="emby_servers_back">返回</string>
-    <string name="emby_servers_settings">设置</string>
     <string name="emby_servers_empty">暂无服务器，请在桌面端配置后刷新。</string>
     <string name="emby_servers_unnamed">Emby 服务器</string>
     <string name="emby_servers_disabled">已在桌面端停用</string>

@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +59,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.marlboroadvance.mpvex.domain.emby.EmbyItem
+import app.marlboroadvance.mpvex.domain.emby.EmbyMediaSource
 import app.marlboroadvance.mpvex.domain.emby.EmbyPerson
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import app.marlboroadvance.mpvex.domain.emby.EmbyUserData
@@ -88,6 +90,41 @@ private val EpisodeSelectionSaver = listSaver<EpisodeSelection?, Int>(
   restore = { if (it.isEmpty()) null else EpisodeSelection(it[0], it[1], it[2], it[3]) },
 )
 
+private class MoviePlaybackSelectionMemory {
+  var automaticVersionPolicy: String? = null
+  var manualChoice: Pair<List<EmbyMediaSource>, EpisodeSelection>? = null
+
+  fun rememberChoice(sources: List<EmbyMediaSource>, selected: EpisodeSelection, baseline: EpisodeSelection?) {
+    manualChoice = if (selected == baseline) null else sources to selected
+  }
+}
+
+internal fun remapMovieSelection(
+  previousSources: List<EmbyMediaSource>,
+  selection: EpisodeSelection,
+  sources: List<EmbyMediaSource>,
+  server: EmbyServer,
+): EpisodeSelection? {
+  val previous = previousSources.getOrNull(selection.version - 1) ?: return null
+  val sourceId = previous.Id?.takeIf { it.isNotBlank() } ?: return null
+  val versionIndex = sources.indexOfFirst { it.Id == sourceId }
+  if (versionIndex < 0) return null
+  val source = sources[versionIndex]
+  val defaults = changeEpisodeVersion(sources, server, versionIndex + 1)
+  fun track(type: String, ordinal: Int, fallback: Int): Int {
+    if (ordinal <= 0) return ordinal // Automatic/off choices are not stream ordinals.
+    val index = previous.MediaStreams.orEmpty().filter { it.Type == type }.getOrNull(ordinal - 1)?.Index
+      ?: return fallback
+    val newOrdinal = source.MediaStreams.orEmpty().filter { it.Type == type }.indexOfFirst { it.Index == index } + 1
+    return if (newOrdinal == 0) fallback else newOrdinal
+  }
+  return defaults.copy(
+    video = track("Video", selection.video, defaults.video),
+    audio = track("Audio", selection.audio, defaults.audio),
+    subtitle = track("Subtitle", selection.subtitle, defaults.subtitle),
+  )
+}
+
 /** Movie／Episode 共用的单媒体详情；季上下文只在 Episode 模式创建。 */
 @Composable
 internal fun EmbyMediaDetailContent(
@@ -100,6 +137,7 @@ internal fun EmbyMediaDetailContent(
   onOpenSeries: (EmbyItem) -> Unit,
   onOpenPerson: (EmbyPerson) -> Unit,
   modifier: Modifier = Modifier,
+  movieRefreshRevision: Int = 0,
 ) {
   val isEpisode = item.Type.equals("Episode", ignoreCase = true)
   val isMovie = item.Type.equals("Movie", ignoreCase = true)
@@ -114,6 +152,16 @@ internal fun EmbyMediaDetailContent(
   }
   var selection by rememberSaveable(item.Id, server.sourceKey, server.remoteId, sourceIdentity, stateSaver = EpisodeSelectionSaver) {
     mutableStateOf<EpisodeSelection?>(null)
+  }
+  val movieSelectionMemory = if (isMovie) remember(item.Id, server) { MoviePlaybackSelectionMemory() } else null
+  fun choosePlayback(selected: EpisodeSelection) {
+    selection = selected
+    movieSelectionMemory?.rememberChoice(sources, selected, baseline)
+  }
+  val savedSelection = selection
+  val savedBaseline = baseline
+  if (movieSelectionMemory != null && savedSelection != null && savedBaseline != null) {
+    SideEffect { movieSelectionMemory.rememberChoice(sources, savedSelection, savedBaseline) }
   }
   var configurationFailed by remember(item.Id, server) { mutableStateOf(false) }
   var configRetry by remember(item.Id, server) { mutableIntStateOf(0) }
@@ -165,7 +213,8 @@ internal fun EmbyMediaDetailContent(
     mediaArtworkUrls(server, item, backdropFirst = isMovie)
   }
 
-  LaunchedEffect(item.UserData) { item.UserData?.let { userData = it } }
+  // An explicit Movie reload can confirm a DTO equal to the previous read after a local action.
+  LaunchedEffect(item.UserData, movieRefreshRevision) { item.UserData?.let { userData = it } }
   LaunchedEffect(item.Id, server.id, source?.Id, sources.size) {
     val itemId = item.Id
     val sourceId = source?.Id
@@ -180,10 +229,13 @@ internal fun EmbyMediaDetailContent(
     if (baseline != null || sources.isEmpty()) return@LaunchedEffect
     configurationFailed = false
     try {
-      val config = viewModel.loadEpisodePlaybackConfiguration(server)
-      val initial = initialEpisodeSelection(sources, server, config.automaticVersionPolicy)
+      val policy = movieSelectionMemory?.automaticVersionPolicy ?: viewModel.loadEpisodePlaybackConfiguration(server)
+        .automaticVersionPolicy.also { movieSelectionMemory?.automaticVersionPolicy = it }
+      val initial = initialEpisodeSelection(sources, server, policy)
       baseline = initial
-      selection = initial
+      selection = movieSelectionMemory?.manualChoice?.let { (previousSources, previousSelection) ->
+        remapMovieSelection(previousSources, previousSelection, sources, server)
+      } ?: initial
     } catch (error: CancellationException) { throw error } catch (_: Exception) { configurationFailed = true }
   }
   LaunchedEffect(item.Id, server, parentsRetry, isEpisode) {
@@ -312,14 +364,17 @@ internal fun EmbyMediaDetailContent(
           else if (selection == null && sources.isNotEmpty()) DetailSelectorsSkeleton()
           val selected = selection
           if (selected != null && source != null) {
-            EpisodeSelector("版本", sources.mapIndexed { index, value -> episodeVersionOption(value, index) },
-              selected.version, enabled = !launching && !actionsBusy, onSelect = { selection = changeEpisodeVersion(sources, server, it) })
+            EpisodeSelector(
+              "版本", sources.mapIndexed { index, value -> episodeVersionOption(value, index) },
+              selected.version, enabled = !launching && !actionsBusy,
+              onSelect = { choosePlayback(changeEpisodeVersion(sources, server, it)) },
+            )
             EpisodeSelector("视频", episodeTrackOptions(source, "Video"), selected.video, !launching && !actionsBusy,
-              onSelect = { selection = selected.copy(video = it) })
+              onSelect = { choosePlayback(selected.copy(video = it)) })
             EpisodeSelector("音频", episodeTrackOptions(source, "Audio"), selected.audio, !launching && !actionsBusy,
-              onSelect = { selection = selected.copy(audio = it) })
+              onSelect = { choosePlayback(selected.copy(audio = it)) })
             EpisodeSelector("字幕", episodeTrackOptions(source, "Subtitle"), selected.subtitle, !launching && !actionsBusy,
-              onSelect = { selection = selected.copy(subtitle = it) })
+              onSelect = { choosePlayback(selected.copy(subtitle = it)) })
           }
           Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = { startPlayback() }, enabled = selected != null && !launching && !actionsBusy,

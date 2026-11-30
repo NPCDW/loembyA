@@ -177,7 +177,10 @@ class EmbyBrowserLaunchCleanupTest {
   }
 
   @Test fun browserPagingUsesNearEndDefaultsWithoutPredictivePreferenceReads() {
-    assertTrue(source("$browser/EmbyLibraryScreen.kt").contains("lastVisible >= items.size - 2"))
+    val library = source("$browser/EmbyLibraryScreen.kt")
+    assertTrue(library.contains("it.contentType == LIBRARY_MEDIA_CELL"))
+    assertTrue(library.contains("lastMediaIndex to layout.totalItemsCount"))
+    assertTrue(library.contains("lastVisible >= gridItemCount - 2"))
     assertTrue(source("$browser/photo/EmbyPhotoGridScreen.kt").contains("last >= info.totalItemsCount - 2"))
     assertTrue(source("$browser/EmbyTagItemsScreen.kt").contains(
       "page.AutoLoadMore(source = gridSource, enabled = server != null, loader = loader)",

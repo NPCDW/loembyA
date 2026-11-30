@@ -36,14 +36,11 @@ import app.marlboroadvance.mpvex.ui.browser.emby.EmbyFavoritesScreen
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyHomeScreen
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyLibraryScreen
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyPersonScreen
-import app.marlboroadvance.mpvex.ui.browser.emby.collection.EmbyCollectionScreen
-import app.marlboroadvance.mpvex.ui.browser.emby.discover.EmbyDiscoverScreen
 import app.marlboroadvance.mpvex.ui.browser.emby.photo.EmbyPhotoGridScreen
 import app.marlboroadvance.mpvex.ui.cine.CineRoot
 import app.marlboroadvance.mpvex.ui.cine.CineTheme
 import app.marlboroadvance.mpvex.ui.cine.LocalUiStyle
 import app.marlboroadvance.mpvex.ui.cine.UiStyle
-import app.marlboroadvance.mpvex.ui.preferences.PreferencesScreen
 import app.marlboroadvance.mpvex.ui.utils.LocalBackStack
 import kotlinx.serialization.Serializable
 import org.koin.compose.koinInject
@@ -108,7 +105,7 @@ private fun ClassicNavigationShell(layer: AppLayer, tabIndex: Int, onTabSelected
       Box(Modifier.fillMaxSize().padding(bottomPadding).consumeWindowInsets(bottomPadding)) {
         tabStateHolder.SaveableStateProvider(selectedTab) {
           if (layer == AppLayer.Outer) {
-            OuterTabContent(selectedTab, onOpenSettings = { onTabSelected(layer.tabs.indexOf(AppTab.Settings)) })
+            OuterTabContent(selectedTab)
           } else {
             when (selectedTab) {
               AppTab.Home -> ClassicServerHome(onBackToServers)
@@ -147,11 +144,7 @@ internal fun ClassicServerHome(onBackToServers: () -> Unit) {
         backStack.add(EmbyDetailScreen(itemId = id, title = item.displayTitle()))
       }
     },
-    onManageServers = onBackToServers,
     onBackToServers = onBackToServers,
-    onOpenSettings = { backStack.add(PreferencesScreen) },
-    onOpenDiscover = { backStack.add(EmbyDiscoverScreen) },
-    onOpenCollections = { backStack.add(EmbyCollectionScreen) },
   )
 }
 

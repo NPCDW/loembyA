@@ -1,6 +1,5 @@
 package app.marlboroadvance.mpvex.ui.browser.emby.components
 
-import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -65,13 +64,9 @@ import app.marlboroadvance.mpvex.domain.emby.EmbyItem
 import app.marlboroadvance.mpvex.domain.emby.EmbyPerson
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import app.marlboroadvance.mpvex.domain.emby.EmbyStudio
-import app.marlboroadvance.mpvex.ui.browser.emby.EmbyDetailCache
-import app.marlboroadvance.mpvex.ui.browser.emby.EmbyDetailQueries
+import app.marlboroadvance.mpvex.ui.browser.emby.EmbySeriesSeasons
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyViewModel
-import app.marlboroadvance.mpvex.ui.browser.emby.rememberCachedItems
 import app.marlboroadvance.mpvex.ui.utils.longPressToCopy
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 
 internal val SERIES_HERO_IMAGE_HEIGHT = 336.dp
 private val SERIES_LOGO_HEIGHT = 96.dp
@@ -83,6 +78,7 @@ internal fun EmbySeriesDetailContent(
   item: EmbyItem,
   server: EmbyServer,
   viewModel: EmbyViewModel,
+  seasonState: EmbySeriesSeasons,
   onBack: () -> Unit,
   onOpenSeason: (EmbyItem) -> Unit,
   onOpenPerson: (EmbyPerson) -> Unit,
@@ -91,8 +87,6 @@ internal fun EmbySeriesDetailContent(
   listState: LazyListState = rememberLazyListState(),
   showBackButton: Boolean = true,
 ) {
-  val seriesId = requireNotNull(item.Id)
-  val seasonState = rememberCachedItems(server, EmbyDetailQueries.seasons(seriesId))
   val seasons = seasonState.items
   val seasonsLoading = seasonState.loading
   val seasonsFailed = seasonState.error != null && seasons.isEmpty()
@@ -104,29 +98,8 @@ internal fun EmbySeriesDetailContent(
   val people = item.People.orEmpty().filter { !it.Name.isNullOrBlank() }
   val studios = item.Studios.orEmpty().filter { !it.Name.isNullOrBlank() }
 
-  LaunchedEffect(item, server, retry) {
-    seasonState.refresh {
-      EmbyDetailCache.loadItems(server, EmbyDetailQueries.seasons(seriesId), force = seasonState.loaded) {
-        val loaded = mutableListOf<EmbyItem>()
-        var offset = 0
-        var finished = false
-        for (pageIndex in 0 until 50) {
-          currentCoroutineContext().ensureActive()
-          val page = viewModel.loadSeasons(server, seriesId, startIndex = offset)
-          loaded.addAll(page.items)
-          offset += page.consumedCount
-          if (page.consumedCount == 0 ||
-            (page.totalCount > 0 && offset >= page.totalCount) ||
-            (page.totalCount <= 0 && page.consumedCount < 50)
-          ) {
-            finished = true
-            break
-          }
-        }
-        check(finished)
-        loaded.distinctBy { it.Id }
-      }
-    }
+  LaunchedEffect(seasonState, retry) {
+    seasonState.refresh(force = seasonState.loaded || retry > 0)
   }
 
   Box(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {

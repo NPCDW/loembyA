@@ -109,11 +109,9 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import app.marlboroadvance.mpvex.domain.emby.EmbyItem
-import app.marlboroadvance.mpvex.domain.emby.EmbyItemPolicy
 import app.marlboroadvance.mpvex.domain.emby.EmbyMediaSource
 import app.marlboroadvance.mpvex.domain.emby.EmbyPerson
 import app.marlboroadvance.mpvex.domain.emby.EmbyRepository
@@ -134,7 +132,6 @@ import app.marlboroadvance.mpvex.domain.playbackstate.repository.PlaybackStateRe
 import app.marlboroadvance.mpvex.presentation.Screen
 import app.marlboroadvance.mpvex.presentation.components.ConfirmDialog
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
-import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshStateContent
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbyImage
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbySeriesDetailContent
@@ -150,7 +147,6 @@ import app.marlboroadvance.mpvex.ui.browser.emby.components.rememberDominantColo
 import app.marlboroadvance.mpvex.ui.utils.LocalBackStack
 import app.marlboroadvance.mpvex.ui.utils.longPressToCopy
 import org.koin.compose.koinInject
-import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
@@ -191,8 +187,9 @@ data class EmbyDetailScreen(
     }
     var isLoading by remember(itemId, initialServer) { mutableStateOf(item == null) }
     var error by remember(itemId, initialServer) { mutableStateOf<String?>(null) }
-    // 下拉刷新的转圈状态（转完由 PullRefreshBox 自己收起）
-    val isRefreshing = remember { mutableStateOf(false) }
+    val isRefreshing = remember(itemId, initialServer) { mutableStateOf(false) }
+    var movieRefreshRevision by remember(itemId, initialServer) { mutableStateOf(0) }
+    val seriesSeasons = rememberSeriesSeasons(item, initialServer, viewModel)
     // 收藏请求进行中：挡住连点。否则「点了取消、请求还没回来又点一下」会拿旧状态
     // 再算一次方向，把刚取消的又收藏回去 —— 看起来就像「只能点亮、取消不了」。
     // 点播放 → 播放器真正起来之间有一段**实在的等待**：
@@ -249,33 +246,33 @@ data class EmbyDetailScreen(
         }
     }
 
-    suspend fun load(force: Boolean = false) {
-      // 冷启动时当前服务器可能还没恢复，这里等一下，避免静默不加载
-      val current = viewModel.currentServerOrAwait() ?: run {
-        isLoading = false
-        return
-      }
+    suspend fun load(force: Boolean = false, pulledItemType: String? = null) {
       val hadItem = item != null
       if (!hadItem) isLoading = true
-      // Direct detail routes must pass the same policy as browse/play before exposing actions.
-      runCatching {
-        EmbyDetailCache.loadItem(current, itemId, force) {
-          viewModel.loadItemDetail(current, itemId).also { EmbyItemPolicy.requireSupported(it) }
-        }
+      try {
+        // 冷启动时当前服务器可能还没恢复，这里等一下，避免静默不加载。
+        val current = viewModel.currentServerOrAwait() ?: return
+        if (initialServer != null && current != initialServer) return
+        EmbyDetailCache.loadScreenItem(
+          server = current,
+          itemId = itemId,
+          force = force,
+          isCurrent = { viewModel.currentServer.value == current },
+          pulledItemType = pulledItemType,
+          seasons = seriesSeasons,
+          publish = { loaded ->
+            item = loaded
+            if (pulledItemType == "movie") movieRefreshRevision++
+            error = null
+          },
+        ) { viewModel.loadItemDetail(current, itemId) }
+      } catch (failure: kotlinx.coroutines.CancellationException) {
+        throw failure
+      } catch (failure: Exception) {
+        if (!hadItem) error = failure.message ?: "加载详情失败"
+      } finally {
+        isLoading = false
       }
-        .onSuccess {
-          kotlinx.coroutines.currentCoroutineContext().ensureActive()
-          item = it
-          error = null
-        }
-        .onFailure {
-          if (it is kotlinx.coroutines.CancellationException) throw it
-          if (!hadItem) {
-            item = null
-            error = it.message ?: "加载详情失败"
-          }
-        }
-      isLoading = false
     }
 
     /**
@@ -300,7 +297,7 @@ data class EmbyDetailScreen(
     // 在播放期间并未销毁（播放器是另一个 Activity），返回时 LaunchedEffect 不会重跑，
     // 不刷新的话进度条就停在进来之前的旧值。延迟 800ms 等上报先落库再拉。
     val detailLifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
-    androidx.compose.runtime.DisposableEffect(detailLifecycleOwner, itemId) {
+    androidx.compose.runtime.DisposableEffect(detailLifecycleOwner, itemId, initialServer) {
       var initialResume = detailLifecycleOwner.lifecycle.currentState
         .isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
       var resumeRefresh: kotlinx.coroutines.Job? = null
@@ -412,16 +409,17 @@ data class EmbyDetailScreen(
     val currentServer = server
     val currentType = current?.Type?.lowercase()
     val hasItem = current != null && currentServer != null
-    val hasCollapsingDetail = hasItem && currentType !in setOf("season", "episode", "movie") &&
-      (currentType == "series" || automaticVersionPolicy != null)
+    val pulledItemType = currentType?.takeIf { hasItem && (it == "movie" || it == "series") }
+    val hasCollapsingDetail = hasItem && currentType !in setOf("series", "season", "episode", "movie") &&
+      automaticVersionPolicy != null
     PullRefreshBox(
       isRefreshing = isRefreshing,
       onRefresh = {
-        load()
+        load(force = pulledItemType != null, pulledItemType = pulledItemType)
         if (hasCollapsingDetail) recommendReloadKey++
       },
-      // 正常详情仍要求列表贴顶、封面完全展开。首屏错误没有封面，不受该闸门影响。
-      enabled = !isLoading && (!hasItem || (hasCollapsingDetail && collapse.isExpanded)),
+      // Movie and Series use the inner list's nested-scroll edge; retain the legacy header gate.
+      enabled = !isLoading && (!hasItem || pulledItemType != null || (hasCollapsingDetail && collapse.isExpanded)),
       listState = listState.takeIf { hasCollapsingDetail },
       modifier = Modifier.fillMaxSize(),
     ) {
@@ -460,6 +458,7 @@ data class EmbyDetailScreen(
             server = currentServer,
             viewModel = viewModel,
             detailEntryId = detailEntryId,
+            movieRefreshRevision = movieRefreshRevision,
             onBack = { backStack.removeLastOrNull() },
             onOpenEpisode = replaceEpisode,
             onOpenSeries = { series -> series.Id?.let { pushChild(EmbyDetailScreen(it, series.Name.orEmpty())) } },
@@ -498,6 +497,7 @@ data class EmbyDetailScreen(
             item = current,
             server = currentServer,
             viewModel = viewModel,
+            seasonState = requireNotNull(seriesSeasons),
             listState = listState,
             onBack = { backStack.removeLastOrNull() },
             onOpenSeason = { season ->
@@ -635,15 +635,6 @@ data class EmbyDetailScreen(
             // 「已在下载列表中」的提示，而这里用户是明确要「补齐这一季」。
             // 全部下过 → 直接给一句提示，不要静默什么都不发生。
           )
-        }
-        if (collapse.isExpanded && !isRefreshing.value) {
-          Surface(
-            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 12.dp),
-            shape = MaterialTheme.shapes.small,
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
-          ) {
-            PullRefreshHint(Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-          }
         }
       }
     }

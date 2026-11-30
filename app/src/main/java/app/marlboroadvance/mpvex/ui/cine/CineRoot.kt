@@ -15,7 +15,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import app.marlboroadvance.mpvex.R
 import app.marlboroadvance.mpvex.domain.emby.EmbyItem
 import app.marlboroadvance.mpvex.domain.emby.EmbyItemPolicy
 import app.marlboroadvance.mpvex.domain.emby.displayTitle
@@ -29,18 +28,13 @@ import app.marlboroadvance.mpvex.ui.browser.OuterTabContent
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyDetailScreen
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyLibraryScreen
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyPersonScreen
-import app.marlboroadvance.mpvex.ui.browser.emby.collection.EmbyCollectionScreen
-import app.marlboroadvance.mpvex.ui.browser.emby.discover.EmbyDiscoverScreen
 import app.marlboroadvance.mpvex.ui.browser.emby.photo.EmbyPhotoGridScreen
 import app.marlboroadvance.mpvex.ui.cine.components.LocalCineHaze
 import app.marlboroadvance.mpvex.ui.cine.components.LocalCineHazeEnabled
 import app.marlboroadvance.mpvex.ui.cine.components.cineHazeSource
 import app.marlboroadvance.mpvex.ui.cine.components.CineDock
-import app.marlboroadvance.mpvex.ui.cine.components.CineDrawerEntry
-import app.marlboroadvance.mpvex.ui.cine.components.CineDrawerOverlay
 import app.marlboroadvance.mpvex.ui.cine.components.CineRail
 import app.marlboroadvance.mpvex.ui.cine.list.CineFavoritesScreen
-import app.marlboroadvance.mpvex.ui.preferences.PreferencesScreen
 import app.marlboroadvance.mpvex.ui.utils.LocalBackStack
 import org.koin.compose.koinInject
 
@@ -62,7 +56,6 @@ fun CineRoot(
   // Home reports only scroll start/stop. Providing the gate here also covers the sibling Dock/Rail,
   // while the Lazy content keeps its Haze source and layout unchanged.
   var pageScrolling by remember { mutableStateOf(false) }
-  var drawerOpen by remember { mutableStateOf(false) }
   var grid by remember { mutableStateOf<CineGridPayload?>(null) }
   val selectedTab = layer.tabAt(tabIndex)
   // Only the selected destination is composed. The holder retains each tab's saveable Lazy state
@@ -78,7 +71,6 @@ fun CineRoot(
   }
 
   fun backToServers() {
-    drawerOpen = false
     backStack.removeLastOrNull()
   }
 
@@ -102,18 +94,8 @@ fun CineRoot(
     }
   }
 
-  fun openDrawerEntry(entry: CineDrawerEntry) {
-    drawerOpen = false
-    when (entry) {
-      CineDrawerEntry.Discover -> backStack.add(EmbyDiscoverScreen)
-      CineDrawerEntry.Collections -> backStack.add(EmbyCollectionScreen)
-      CineDrawerEntry.ServerManage -> backToServers()
-      CineDrawerEntry.Settings -> backStack.add(PreferencesScreen)
-    }
-  }
-
   // Only the outer shell treats Back as returning to its default tab.
-  BackHandler(enabled = !serverHome && tabIndex != 0 && !drawerOpen && grid == null) {
+  BackHandler(enabled = !serverHome && tabIndex != 0 && grid == null) {
     selectTab(layer.defaultTab)
   }
 
@@ -122,15 +104,13 @@ fun CineRoot(
     tabStateHolder.SaveableStateProvider(selectedTab) {
       if (!serverHome) {
         Box(Modifier.fillMaxSize().cineHazeSource(LocalCineHaze.current)) {
-          OuterTabContent(selectedTab, onOpenSettings = { selectTab(AppTab.Settings) })
+          OuterTabContent(selectedTab)
         }
       } else {
         when (selectedTab) {
           AppTab.Home -> CineHomeScreen(
             onOpenDetail = ::openDetail,
             onOpenLibrary = ::openLibrary,
-            onOpenDrawer = { drawerOpen = true },
-            onOpenServerManage = ::backToServers,
             onBackToServers = ::backToServers,
             onOpenAll = { title, items -> grid = CineGridPayload(title, items) },
             onDockHiddenChange = { dockHidden = it },
@@ -181,14 +161,6 @@ fun CineRoot(
           items = payload.items,
           onClose = { grid = null; dockHidden = false },
           onOpenDetail = ::openDetail,
-        )
-      }
-      // Keep the drawer composed for its exit animation; it consumes Back before the route.
-      if (serverHome) {
-        CineDrawerOverlay(
-          visible = drawerOpen,
-          onDismiss = { drawerOpen = false },
-          onNavigate = ::openDrawerEntry,
         )
       }
     }

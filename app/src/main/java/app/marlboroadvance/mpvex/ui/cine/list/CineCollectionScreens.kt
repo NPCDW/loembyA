@@ -56,7 +56,6 @@ import app.marlboroadvance.mpvex.domain.emby.EmbyClient
 import app.marlboroadvance.mpvex.domain.emby.EmbyItem
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshGridBox
-import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshStateContent
 import app.marlboroadvance.mpvex.ui.browser.LocalNavigationBarHeight
 import app.marlboroadvance.mpvex.ui.browser.emby.AutoLoadMore
@@ -257,9 +256,6 @@ fun CineFavoritesScreen(modifier: Modifier = Modifier, onBackToServers: (() -> U
                 description = errorText ?: stringResource(R.string.cine_favorites_empty_desc),
                 isError = isError,
               )
-              if (server != null) {
-                PullRefreshHint(Modifier.align(Alignment.BottomCenter).padding(bottom = bottomInset))
-              }
             }
 
             else -> CinePosterGrid(
@@ -354,11 +350,6 @@ private fun FavoritePeopleGrid(
         title = stringResource(R.string.cine_favorites_people_empty_title),
         description = stringResource(R.string.cine_favorites_people_empty_desc),
       )
-      if (server != null) {
-        PullRefreshHint(
-          modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = LocalNavigationBarHeight.current + 24.dp),
-        )
-      }
     }
 
     else -> {

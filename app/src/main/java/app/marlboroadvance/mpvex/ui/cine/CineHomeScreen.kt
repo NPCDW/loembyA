@@ -5,7 +5,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import app.marlboroadvance.mpvex.ui.browser.emby.components.LocalEmbyImageServer
 
 import android.app.Application
-import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +31,6 @@ import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.outlined.CloudOff
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -43,7 +41,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -65,9 +62,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import app.marlboroadvance.mpvex.R
 import app.marlboroadvance.mpvex.database.repository.EmbyServerLoadState
 import app.marlboroadvance.mpvex.domain.emby.EmbyItem
-import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
-import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshStateContent
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyViewModel
 import app.marlboroadvance.mpvex.ui.browser.emby.openEmbyMediaCard
@@ -87,7 +82,6 @@ import app.marlboroadvance.mpvex.ui.cine.components.CineWideRow
 import app.marlboroadvance.mpvex.ui.cine.components.LocalCineHaze
 import app.marlboroadvance.mpvex.ui.cine.components.cineHazeSource
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * Cine 首页。
@@ -102,8 +96,8 @@ import kotlinx.coroutines.launch
  * 页面从「媒体库」开始，并且顶栏直接落在折叠态（透明顶栏压在纯色背景上没法看）。
  *
  * ## 三种「没内容」必须分开
- * 1. **没连服务器** —— 不是错误，是还没配置：给「添加服务器」；
- * 2. **连上了但报错** —— 图标用 errorContainer 以示区分，提示下拉刷新；
+ * 1. **没连服务器** —— 不是错误，是还没配置：提供返回服务器列表的入口；
+ * 2. **连上了但报错** —— 图标用 errorContainer 以示区分，可下拉重试；
  * 3. **连上了、没报错、就是空的** —— 说明「服务器上还没有扫描到媒体」，同样可下拉刷新。
  * 把三者混成一个「暂无内容」是 Classic 的老问题，用户分不清该去配置还是该重试。
  */
@@ -111,13 +105,11 @@ import kotlinx.coroutines.launch
 fun CineHomeScreen(
   onOpenDetail: (EmbyItem) -> Unit,
   onOpenLibrary: (EmbyItem) -> Unit,
-  onOpenDrawer: () -> Unit,
-  onOpenServerManage: () -> Unit,
+  onBackToServers: () -> Unit,
   onOpenAll: (String, List<CineMediaUi>) -> Unit,
   onDockHiddenChange: (Boolean) -> Unit,
   onPageScrollInProgressChange: (Boolean) -> Unit,
   modifier: Modifier = Modifier,
-  onBackToServers: (() -> Unit)? = null,
 ) {
   val context = LocalContext.current
   val app = context.applicationContext as Application
@@ -141,7 +133,6 @@ fun CineHomeScreen(
   val space = CineTheme.space
   val screenHeight = rememberCineScreenHeightDp()
   val density = LocalDensity.current
-  val scope = rememberCoroutineScope()
 
   // 「首屏真的拉过一次」——用它区分「刚进来还没数据」与「服务器上就是空的」。
   // 保留的 VM 若已经有任一首页结果，就直接画真实内容；别让新组合先闪一帧整页骨架。
@@ -161,7 +152,7 @@ fun CineHomeScreen(
     if (serverId == 0L) return@LaunchedEffect
     val current = server ?: return@LaunchedEffect
     viewModel.awaitHomeLoaded()
-    mixViewModel.loadMix(current, seed = null, limit = SimilarRecommendationViewModel.HOME_MIX_COUNT)
+    mixViewModel.loadMix(current)
   }
 
   // ── 展示模型（唯一映射入口在 CineItemMapper） ──
@@ -296,7 +287,7 @@ fun CineHomeScreen(
         // 正常态下拉仍会给「随便看看」换一批；空态和错误态只重试首页本身。
         if (hasAnyContent) {
           viewModel.currentServer.value?.let {
-            mixViewModel.loadMix(it, seed = null, limit = SimilarRecommendationViewModel.HOME_MIX_COUNT).join()
+            mixViewModel.loadMix(it).join()
           }
         }
       },
@@ -319,8 +310,8 @@ fun CineHomeScreen(
           } else {
             stringResource(R.string.cine_state_no_server_desc)
           },
-          primaryLabel = stringResource(R.string.cine_drawer_server_manage),
-          onPrimary = onOpenServerManage,
+          primaryLabel = stringResource(R.string.app_nav_servers),
+          onPrimary = onBackToServers,
         )
 
         !hasAnyContent -> PullRefreshStateContent(Modifier.fillMaxSize()) {
@@ -330,10 +321,6 @@ fun CineHomeScreen(
             title = stringResource(if (isError) R.string.cine_state_error_title else R.string.cine_state_empty_title),
             description = error ?: stringResource(R.string.cine_state_empty_desc),
             isError = isError,
-          )
-          PullRefreshHint(
-            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
-              .padding(bottom = if (wide) 24.dp else space.contentBottomInset),
           )
         }
 
@@ -529,7 +516,7 @@ fun CineHomeScreen(
                   actionIcon = CineRefreshIcon,
                   onAction = {
                     server?.let {
-                      mixViewModel.loadMix(it, seed = null, limit = SimilarRecommendationViewModel.HOME_MIX_COUNT)
+                      mixViewModel.loadMix(it)
                     }
                   },
                   contentPadding = PaddingValues(horizontal = space.screenH),
@@ -555,7 +542,6 @@ fun CineHomeScreen(
       // 宽屏顶栏固定在内容区顶部（不压在 Hero 上，也不折叠）
       CineWideHeader(
         title = stringResource(R.string.app_name),
-        onOpenDrawer = onOpenDrawer,
         onBackToServers = onBackToServers,
         modifier = Modifier.align(Alignment.TopCenter),
       )
@@ -564,7 +550,6 @@ fun CineHomeScreen(
         // 没有 Hero 时直接落在折叠态：白色图标压在纯色底上会看不见
         collapse = if (heroUi != null) collapse else 1f,
         title = stringResource(R.string.app_name),
-        onOpenDrawer = onOpenDrawer,
         onBackToServers = onBackToServers,
         modifier = Modifier.align(Alignment.TopCenter),
       )

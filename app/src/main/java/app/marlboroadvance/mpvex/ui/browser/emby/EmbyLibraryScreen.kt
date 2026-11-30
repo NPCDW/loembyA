@@ -1229,27 +1229,26 @@ data class EmbyLibraryScreen(
       }
     }
 
-    // 距离末尾 2 个条目时续页，不提前一整屏取数。
+    // 距离网格末尾 2 项时续页，空状态和年份标题本身不触发分页。
     LaunchedEffect(gridState, items.size, consumedCount) {
       snapshotFlow {
-        // Skip the full-width hint/state at index 0; it must not move the media paging threshold.
-        gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.takeIf { it > 0 }?.minus(1)
-      }
-
-        .collect { lastVisible ->
-          // 客户端筛选走全量扫描，没有「下一页」可翻；扫描中也不要再触发普通分页。
-          // 判定与 load() 严格一致：中文字幕，或「类型/标签 + 服务器不支持 Id 筛」。
-          // 演员列表同理：/Persons 一次性给全，不可能有下一页
-          val hasGenreTagFilter = selectedGenres.isNotEmpty() || selectedTags.isNotEmpty()
-          val serverSnapshot = server
-          val scanningFilter = chineseSubsOnly ||
-            (hasGenreTagFilter && serverSnapshot != null && !supportsGenreIdFilter(serverSnapshot.id))
-          val canLoadMore = !isLoading && !isScanning && !scanningFilter && !isActorListMode &&
-            !loadingMore && consumedCount < totalCount && lastVisible != null
-          if (canLoadMore && lastVisible >= items.size - 2) {
-            load(reset = false)
-          }
+        val layout = gridState.layoutInfo
+        val lastMediaIndex = layout.visibleItemsInfo.lastOrNull { it.contentType == LIBRARY_MEDIA_CELL }?.index
+        lastMediaIndex to layout.totalItemsCount
+      }.collect { (lastVisible, gridItemCount) ->
+        // 客户端筛选走全量扫描，没有「下一页」可翻；扫描中也不要再触发普通分页。
+        // 判定与 load() 严格一致：中文字幕，或「类型/标签 + 服务器不支持 Id 筛」。
+        // 演员列表同理：/Persons 一次性给全，不可能有下一页
+        val hasGenreTagFilter = selectedGenres.isNotEmpty() || selectedTags.isNotEmpty()
+        val serverSnapshot = server
+        val scanningFilter = chineseSubsOnly ||
+          (hasGenreTagFilter && serverSnapshot != null && !supportsGenreIdFilter(serverSnapshot.id))
+        val canLoadMore = !isLoading && !isScanning && !scanningFilter && !isActorListMode &&
+          !loadingMore && consumedCount < totalCount && lastVisible != null
+        if (canLoadMore && lastVisible >= gridItemCount - 2) {
+          load(reset = false)
         }
+      }
     }
 
     // 换筛选条件 / 退出页面：把正在跑的全量扫描停掉（一个库可能上百个请求）
@@ -1880,11 +1879,7 @@ data class EmbyLibraryScreen(
                     chineseSubsOnly -> "没有匹配「中文字幕」标记的媒体"
                     else -> "没有找到媒体"
                   }
-                  ClassicPullRefreshEmptyState(message = message, isError = stateError != null, showHint = !localSearch)
-                }
-              } else if (!localSearch) {
-                item(key = "library-refresh-hint", span = { GridItemSpan(maxLineSpan) }) {
-                  ClassicPullRefreshListHint()
+                  ClassicPullRefreshEmptyState(message = message, isError = stateError != null)
                 }
               }
               when {
@@ -1932,7 +1927,7 @@ data class EmbyLibraryScreen(
                 }
 
                 compact -> {
-                  items(displayItems, key = { it.Id ?: it.Name ?: "" }) { item ->
+                  items(displayItems, key = { it.Id ?: it.Name ?: "" }, contentType = { LIBRARY_MEDIA_CELL }) { item ->
                     val s = server ?: return@items
                     // 照片行：缩略图走照片端点，副标题换成相机 / 尺寸（年份对照片没意义）
                     val isPhotoRow = item.Type == "Photo"
@@ -1986,7 +1981,7 @@ data class EmbyLibraryScreen(
                         modifier = Modifier.background(MaterialTheme.colorScheme.surface),
                       )
                     }
-                    items(group, key = { it.Id ?: it.Name ?: "" }) { item ->
+                    items(group, key = { it.Id ?: it.Name ?: "" }, contentType = { LIBRARY_MEDIA_CELL }) { item ->
                       val s = server ?: return@items
                       EmbyLibraryMediaCell(
                         item = item,
@@ -2022,7 +2017,7 @@ data class EmbyLibraryScreen(
                 }
 
                 else -> {
-                  items(displayItems, key = { it.Id ?: it.Name ?: "" }) { item ->
+                  items(displayItems, key = { it.Id ?: it.Name ?: "" }, contentType = { LIBRARY_MEDIA_CELL }) { item ->
                     val s = server ?: return@items
                     EmbyLibraryMediaCell(
                       item = item,
@@ -3674,6 +3669,7 @@ private fun itemSubtitleWithMark(
   return if (base.isNullOrBlank()) mark else "$base · $mark"
 }
 
+private const val LIBRARY_MEDIA_CELL = "library-media"
 private const val PAGE_SIZE = 100
 
 /** 枚举名 → [EmbyCardStyle]，取值异常时回退到海报样式 */

@@ -17,7 +17,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,8 +24,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
@@ -41,11 +38,8 @@ import app.marlboroadvance.mpvex.ui.cine.CineTheme
  * 后者在阈值处会「弹」一下，前者是一条连续的过渡。
  *
  * ## 两态各管什么
- * - 展开态（[collapse] = 0）：菜单钮 + 品牌行，全部透明底，直接压在 Hero 图上；
- * - 折叠态（[collapse] = 1）：52dp 玻璃条 + 下方 1dp 描边，从顶部浮起，Hero 滚出后接手。
- *
- * 左上角的菜单图标弹出侧边抽屉（[CineDrawerOverlay]）—— 老 UI AppBar 里的下载 / 维护 /
- * 直播 / 播放列表等功能全收在那里，顶栏只留「返回 + 菜单」两个动作。
+ * - 展开态（[collapse] = 0）：返回箭头和品牌行，直接压在 Hero 图上；
+ * - 折叠态（[collapse] = 1）：浮起的玻璃条，Hero 滚出后接手。
  *
  * `collapse = heroOffset / 120` 并 clamp 0..1（设计稿 05 的标注）：用 120 而不是 Hero 全高，
  * 是因为 Hero 有 500dp 以上，滚到一半才开始折叠的话，用户在 Hero 上滑时顶栏一直处于
@@ -59,9 +53,8 @@ import app.marlboroadvance.mpvex.ui.cine.CineTheme
 fun CineTopBar(
   collapse: Float,
   title: String,
-  onOpenDrawer: () -> Unit,
+  onBackToServers: () -> Unit,
   modifier: Modifier = Modifier,
-  onBackToServers: (() -> Unit)? = null,
 ) {
   val colors = CineTheme.colors
   val type = CineTheme.type
@@ -88,19 +81,10 @@ fun CineTopBar(
           .padding(start = 16.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        // 折叠态的底是玻璃条（浅色主题下是浅色），图标必须走 onSurfaceVariant；
-        // 写死白色时浅色主题下这些按钮会彻底消失 —— 用户从此找不到抽屉和搜索入口。
-        if (onBackToServers != null) TopBarIconButton(
-          icon = Icons.AutoMirrored.Rounded.ArrowBack,
-          label = stringResource(R.string.app_back_to_servers),
+        TopBarBackButton(
           tint = colors.onSurfaceVariant,
           onClick = onBackToServers,
-        )
-        TopBarIconButton(
-          icon = Icons.Default.Menu,
-          label = null,
-          tint = colors.onSurfaceVariant,
-          onClick = onOpenDrawer,
+          interactive = c >= 0.5f,
         )
         Text(
           text = title,
@@ -132,17 +116,10 @@ fun CineTopBar(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         // 展开态压在 Hero 图上 ⇒ 白色图标 + Hero 顶部压暗层，两者配合才可读
-        if (onBackToServers != null) TopBarIconButton(
-          icon = Icons.AutoMirrored.Rounded.ArrowBack,
-          label = stringResource(R.string.app_back_to_servers),
+        TopBarBackButton(
           tint = colors.onImage,
           onClick = onBackToServers,
-        )
-        TopBarIconButton(
-          icon = Icons.Default.Menu,
-          label = null,
-          tint = colors.onImage,
-          onClick = onOpenDrawer,
+          interactive = c < 0.5f,
         )
         // 品牌标记：一个小色块 + 名字。不用 logo 图 —— 图标在深浅主题下都要重新着色，
         // 而这一格只需要「这是哪个 App」的最小信息量。
@@ -161,29 +138,27 @@ fun CineTopBar(
         )
         Spacer(Modifier.weight(1f))
       }
-
     }
   }
 }
 
 /** 顶栏图标钮：34dp 圆形热区（低于 32dp 在真机上不好点），图标 19dp。 */
 @Composable
-private fun TopBarIconButton(
-  icon: androidx.compose.ui.graphics.vector.ImageVector,
-  label: String?,
+private fun TopBarBackButton(
   tint: Color,
   onClick: () -> Unit,
+  interactive: Boolean = true,
 ) {
   Box(
     modifier = Modifier
       .size(34.dp)
       .clip(CircleShape)
-      .clickable(onClick = onClick),
+      .then(if (interactive) Modifier.clickable(onClick = onClick) else Modifier),
     contentAlignment = Alignment.Center,
   ) {
     Icon(
-      imageVector = icon,
-      contentDescription = label,
+      imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+      contentDescription = if (interactive) stringResource(R.string.app_back_to_servers) else null,
       tint = tint,
       modifier = Modifier.size(19.dp),
     )
@@ -194,15 +169,14 @@ private fun TopBarIconButton(
  * 宽屏（≥600dp）的静态顶栏。
  *
  * 宽屏上**不做折叠**：Hero 不再是「满屏出血 + 顶栏压在上面」的结构（内容区两侧有边距、
- * Hero 高度也降到 392dp），顶栏退回到普通的一行 —— 返回 + 菜单 + 品牌。
+ * Hero 高度也降到 392dp），顶栏退回到普通的一行 —— 返回 + 品牌。
  * 折叠动效在宽屏反而会让一块 88dp 宽的 Rail 上方多出一条会滑动的横条，很乱。
  */
 @Composable
 fun CineWideHeader(
   title: String,
-  onOpenDrawer: () -> Unit,
+  onBackToServers: () -> Unit,
   modifier: Modifier = Modifier,
-  onBackToServers: (() -> Unit)? = null,
 ) {
   val colors = CineTheme.colors
   val type = CineTheme.type
@@ -217,27 +191,7 @@ fun CineWideHeader(
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(16.dp),
   ) {
-    if (onBackToServers != null) TopBarIconButton(
-      icon = Icons.AutoMirrored.Rounded.ArrowBack,
-      label = stringResource(R.string.app_back_to_servers),
-      tint = colors.onSurfaceVariant,
-      onClick = onBackToServers,
-    )
-    // 左上角菜单图标：打开只读发现、合集和设置入口。
-    Box(
-      modifier = Modifier
-        .size(42.dp)
-        .clip(CircleShape)
-        .clickable(onClick = onOpenDrawer),
-      contentAlignment = Alignment.Center,
-    ) {
-      Icon(
-        imageVector = Icons.Default.Menu,
-        contentDescription = null,
-        tint = colors.onSurfaceVariant,
-        modifier = Modifier.size(20.dp),
-      )
-    }
+    TopBarBackButton(tint = colors.onSurfaceVariant, onClick = onBackToServers)
 
     Row(
       verticalAlignment = Alignment.CenterVertically,

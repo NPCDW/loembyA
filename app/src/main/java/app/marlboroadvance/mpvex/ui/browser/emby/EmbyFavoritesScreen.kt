@@ -525,10 +525,6 @@ fun EmbyFavoritesScreen(onBackToServers: (() -> Unit)? = null) {
                       onAction = { searchQuery = "" },
                     )
                   }
-                } else {
-                  item(key = "favorites-refresh-hint", span = { GridItemSpan(maxLineSpan) }) {
-                    ClassicPullRefreshListHint()
-                  }
                 }
                 when (tab) {
                   FavoriteTab.MOVIE -> {

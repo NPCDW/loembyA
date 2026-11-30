@@ -12,7 +12,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -153,14 +152,4 @@ fun PullRefreshStateContent(
       content = content,
     )
   }
-}
-
-@Composable
-fun PullRefreshHint(modifier: Modifier = Modifier) {
-  Text(
-    text = stringResource(R.string.pull_to_refresh_hint),
-    modifier = modifier,
-    style = MaterialTheme.typography.bodySmall,
-    color = MaterialTheme.colorScheme.onSurfaceVariant,
-  )
 }

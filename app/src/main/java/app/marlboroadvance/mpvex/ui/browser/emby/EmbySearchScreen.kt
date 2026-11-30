@@ -71,7 +71,6 @@ import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import app.marlboroadvance.mpvex.domain.emby.displayTitle
 import app.marlboroadvance.mpvex.domain.emby.primaryImageRef
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
-import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
 import app.marlboroadvance.mpvex.ui.browser.LocalNavigationBarHeight
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbyMediaCard
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbySearchFilterRow
@@ -322,13 +321,16 @@ private fun searchStatusText(group: EmbySearchGroup): String = when (group.statu
 @Composable
 private fun SearchSourceNotice(issue: EmbySearchSourceIssue?) {
   if (issue == null) return
-  Column(Modifier.fillMaxWidth().padding(16.dp)) {
-    Text(stringResource(when (issue) {
-      EmbySearchSourceIssue.LOADING -> R.string.emby_search_source_loading
-      EmbySearchSourceIssue.FAILED -> R.string.emby_search_source_failed
-      EmbySearchSourceIssue.NO_ENABLED_SERVERS -> R.string.emby_search_no_enabled
-      EmbySearchSourceIssue.NO_CURRENT_SERVER -> R.string.emby_search_no_current
-    }), color = if (issue == EmbySearchSourceIssue.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-    if (issue != EmbySearchSourceIssue.LOADING) PullRefreshHint(Modifier.padding(top = 4.dp))
+  val message = when (issue) {
+    EmbySearchSourceIssue.LOADING -> R.string.emby_search_source_loading
+    EmbySearchSourceIssue.FAILED -> R.string.emby_search_source_failed
+    EmbySearchSourceIssue.NO_ENABLED_SERVERS -> R.string.emby_search_no_enabled
+    EmbySearchSourceIssue.NO_CURRENT_SERVER -> R.string.emby_search_no_current
   }
+  val colors = MaterialTheme.colorScheme
+  Text(
+    text = stringResource(message),
+    modifier = Modifier.fillMaxWidth().padding(16.dp),
+    color = if (issue == EmbySearchSourceIssue.FAILED) colors.error else colors.onSurfaceVariant,
+  )
 }

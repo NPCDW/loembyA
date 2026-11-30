@@ -571,9 +571,7 @@ class EmbyHttpNetworkTest {
       { EmbyClient.getSeasons(server, "series") },
       { EmbyClient.getEpisodes(server, "series") },
       { EmbyClient.getSimilarItems(server, "movie") },
-      { EmbyClient.getInstantMixItems(server, "movie") },
-      { EmbyClient.getNextUpItems(server) },
-      { EmbyClient.getCollectionItems(server, "collection") },
+      { EmbyClient.getRandomItems(server, includeItemTypes = listOf("Movie", "Series")) },
       { EmbyClient.getPhotos(server, "photos") },
     )
     queries.forEach { query ->
@@ -584,6 +582,24 @@ class EmbyHttpNetworkTest {
       assertEquals(8, result.TotalRecordCount)
       fixture.take()
     }
+  }
+
+  @Test fun `BoxSets remain browsable through search and the library item endpoint`() {
+    val fixture = fixture()
+    val server = row(fixture.url())
+    fixture.enqueue(body = """{"Items":[{"Id":"collection","Type":"BoxSet"}],"TotalRecordCount":1}""")
+    val collection = EmbyClient.searchItems(server, "fixture", includeItemTypes = listOf("BoxSet")).Items.single()
+    assertEquals("BoxSet", collection.Type)
+    val search = "http://fixture.test${fixture.take().uri}".toHttpUrl()
+    assertEquals("BoxSet", search.queryParameter("IncludeItemTypes"))
+
+    fixture.enqueue(body = """{"Items":[{"Id":"movie","Type":"Movie"}],"TotalRecordCount":1}""")
+    val children = EmbyClient.getItems(server, parentId = collection.Id, recursive = false)
+    assertEquals(listOf("movie"), children.Items.map { it.Id })
+    val browse = "http://fixture.test${fixture.take().uri}".toHttpUrl()
+    assertEquals(search.encodedPath, browse.encodedPath)
+    assertEquals("collection", browse.queryParameter("ParentId"))
+    assertEquals("false", browse.queryParameter("Recursive"))
   }
 
   @Test fun `fully hidden wire page consumes raw count and next page uses that count`() {

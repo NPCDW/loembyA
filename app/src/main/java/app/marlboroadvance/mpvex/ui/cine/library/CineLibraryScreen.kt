@@ -62,7 +62,6 @@ import app.marlboroadvance.mpvex.preferences.BrowserPreferences
 import app.marlboroadvance.mpvex.preferences.preference.collectAsState
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshGridBox
-import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshStateContent
 import app.marlboroadvance.mpvex.ui.browser.LocalNavigationBarHeight
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyDetailScreen
@@ -288,9 +287,6 @@ fun CineLibraryScreen(
             description = errorText ?: stringResource(R.string.cine_library_empty_desc),
             isError = isError,
           )
-          if (server != null) {
-            PullRefreshHint(Modifier.align(Alignment.BottomCenter).padding(bottom = bottomInset))
-          }
         }
       }
     }

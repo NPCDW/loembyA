@@ -10,7 +10,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -25,11 +24,9 @@ import app.marlboroadvance.mpvex.R
 import app.marlboroadvance.mpvex.database.repository.EmbyServerLoadState
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
-import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshStateContent
 import app.marlboroadvance.mpvex.ui.browser.LocalNavigationBarHeight
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbyServerIcon
-import app.marlboroadvance.mpvex.ui.preferences.PreferencesScreen
 import app.marlboroadvance.mpvex.ui.utils.LocalBackStack
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -38,7 +35,6 @@ internal fun EmbyServerSelectionScreen(
   modifier: Modifier = Modifier,
   showBack: Boolean = true,
   onServerSelected: (() -> Unit)? = null,
-  onOpenSettings: (() -> Unit)? = null,
 ) {
   val viewModel: EmbyServerSelectionViewModel = viewModel(factory = EmbyServerSelectionViewModel.factory())
   val rows by viewModel.rows.collectAsState()
@@ -68,16 +64,10 @@ internal fun EmbyServerSelectionScreen(
           scrolledContainerColor = MaterialTheme.colorScheme.background,
           navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
           titleContentColor = MaterialTheme.colorScheme.onBackground,
-          actionIconContentColor = MaterialTheme.colorScheme.onBackground,
         ),
         navigationIcon = {
           if (showBack) IconButton(onClick = { backStack.removeLastOrNull() }) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.emby_servers_back))
-          }
-        },
-        actions = {
-          IconButton(onClick = { if (onOpenSettings != null) onOpenSettings() else backStack.add(PreferencesScreen) }) {
-            Icon(Icons.Default.Settings, stringResource(R.string.emby_servers_settings))
           }
         },
       )
@@ -111,10 +101,11 @@ internal fun EmbyServerSelectionScreen(
             }
           }
           if (rows.isEmpty()) item(key = "empty") {
-            Column(Modifier.padding(vertical = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-              Text(stringResource(R.string.emby_servers_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
-              PullRefreshHint()
-            }
+            Text(
+              stringResource(R.string.emby_servers_empty),
+              modifier = Modifier.padding(vertical = 32.dp),
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
           }
           items(rows, key = { it.key }) { row ->
             ServerSelectionCard(
@@ -226,7 +217,6 @@ private fun SharedServerLoadStatus(state: EmbyServerLoadState, modifier: Modifie
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           modifier = Modifier.padding(vertical = 12.dp),
         )
-        PullRefreshHint()
       }
       is EmbyServerLoadState.Ready -> Unit
     }
