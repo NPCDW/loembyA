@@ -188,7 +188,7 @@ data class EmbyDetailScreen(
     var isLoading by remember(itemId, initialServer) { mutableStateOf(item == null) }
     var error by remember(itemId, initialServer) { mutableStateOf<String?>(null) }
     val isRefreshing = remember(itemId, initialServer) { mutableStateOf(false) }
-    var movieRefreshRevision by remember(itemId, initialServer) { mutableStateOf(0) }
+    var mediaRefreshRevision by remember(itemId, initialServer) { mutableStateOf(0) }
     val seriesSeasons = rememberSeriesSeasons(item, initialServer, viewModel)
     // 收藏请求进行中：挡住连点。否则「点了取消、请求还没回来又点一下」会拿旧状态
     // 再算一次方向，把刚取消的又收藏回去 —— 看起来就像「只能点亮、取消不了」。
@@ -262,7 +262,7 @@ data class EmbyDetailScreen(
           seasons = seriesSeasons,
           publish = { loaded ->
             item = loaded
-            if (pulledItemType == "movie") movieRefreshRevision++
+            if (pulledItemType.usesEmbyMediaDetail()) mediaRefreshRevision++
             error = null
           },
         ) { viewModel.loadItemDetail(current, itemId) }
@@ -409,7 +409,7 @@ data class EmbyDetailScreen(
     val currentServer = server
     val currentType = current?.Type?.lowercase()
     val hasItem = current != null && currentServer != null
-    val pulledItemType = currentType?.takeIf { hasItem && (it == "movie" || it == "series") }
+    val pulledItemType = current?.Type.pullRefreshDetailType().takeIf { hasItem }
     val hasCollapsingDetail = hasItem && currentType !in setOf("series", "season", "episode", "movie") &&
       automaticVersionPolicy != null
     PullRefreshBox(
@@ -418,7 +418,7 @@ data class EmbyDetailScreen(
         load(force = pulledItemType != null, pulledItemType = pulledItemType)
         if (hasCollapsingDetail) recommendReloadKey++
       },
-      // Movie and Series use the inner list's nested-scroll edge; retain the legacy header gate.
+      // Shared media and Series use the inner list's nested-scroll edge; retain the legacy header gate.
       enabled = !isLoading && (!hasItem || pulledItemType != null || (hasCollapsingDetail && collapse.isExpanded)),
       listState = listState.takeIf { hasCollapsingDetail },
       modifier = Modifier.fillMaxSize(),
@@ -452,13 +452,13 @@ data class EmbyDetailScreen(
           )
           return@PullRefreshBox
         }
-        if (current.Type.equals("Episode", ignoreCase = true) || current.Type.equals("Movie", ignoreCase = true)) {
+        if (current.Type.usesEmbyMediaDetail()) {
           EmbyMediaDetailContent(
             item = current,
             server = currentServer,
             viewModel = viewModel,
             detailEntryId = detailEntryId,
-            movieRefreshRevision = movieRefreshRevision,
+            mediaRefreshRevision = mediaRefreshRevision,
             onBack = { backStack.removeLastOrNull() },
             onOpenEpisode = replaceEpisode,
             onOpenSeries = { series -> series.Id?.let { pushChild(EmbyDetailScreen(it, series.Name.orEmpty())) } },

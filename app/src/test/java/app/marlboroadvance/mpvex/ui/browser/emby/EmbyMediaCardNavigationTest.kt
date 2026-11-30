@@ -74,8 +74,9 @@ class EmbyMediaCardNavigationTest {
     val cine = source("app/marlboroadvance/mpvex/ui/cine/detail/CineDetailScreen.kt")
     val mediaContentCall = Regex("""(?m)^( *)EmbyMediaDetailContent\([\s\S]*?^\1\)""")
     listOf(classic, cine).forEach { detail ->
-      assertTrue(detail.contains("Type.equals(\"Episode\", ignoreCase = true) ||"))
-      assertTrue(detail.contains("Type.equals(\"Movie\", ignoreCase = true)"))
+      assertTrue(detail.contains(".pullRefreshDetailType().takeIf"))
+      assertTrue(detail.contains("if (pulledItemType.usesEmbyMediaDetail()) mediaRefreshRevision++"))
+      assertTrue(detail.contains("Type.usesEmbyMediaDetail()) {"))
       assertFalse(detail.contains("Type.equals(\"BoxSet\", ignoreCase = true) || loaded.Type.equals(\"Movie\""))
       val sharedCall = requireNotNull(mediaContentCall.find(detail)).value
       assertFalse(sharedCall.contains("onOpenGenre"))

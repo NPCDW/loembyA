@@ -73,7 +73,9 @@ import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbySeriesDetailCont
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbySeasonDetailContent
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbyMediaDetailContent
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyTagItemsScreen
+import app.marlboroadvance.mpvex.ui.browser.emby.pullRefreshDetailType
 import app.marlboroadvance.mpvex.ui.browser.emby.rememberSeriesSeasons
+import app.marlboroadvance.mpvex.ui.browser.emby.usesEmbyMediaDetail
 import app.marlboroadvance.mpvex.ui.browser.emby.replaceTopEmbyDetailEntry
 import app.marlboroadvance.mpvex.ui.browser.emby.components.rememberDominantColor
 import app.marlboroadvance.mpvex.ui.browser.emby.discover.SimilarRecommendationViewModel
@@ -157,7 +159,7 @@ fun CineDetailScreen(
   var loading by remember(itemId, initialServer) { mutableStateOf(item == null) }
   var error by remember(itemId, initialServer) { mutableStateOf<String?>(null) }
   val isRefreshing = remember(itemId, initialServer) { mutableStateOf(false) }
-  var movieRefreshRevision by remember(itemId, initialServer) { mutableIntStateOf(0) }
+  var mediaRefreshRevision by remember(itemId, initialServer) { mutableIntStateOf(0) }
   val seriesSeasons = rememberSeriesSeasons(item, initialServer, viewModel)
 
   var episodes by remember(itemId) { mutableStateOf<List<EmbyItem>>(emptyList()) }
@@ -191,7 +193,7 @@ fun CineDetailScreen(
         seasons = seriesSeasons,
         publish = { loaded ->
           item = loaded
-          if (pulledItemType == "movie") movieRefreshRevision++
+          if (pulledItemType.usesEmbyMediaDetail()) mediaRefreshRevision++
           error = null
         },
       ) { viewModel.loadItemDetail(current, itemId) }
@@ -343,7 +345,7 @@ fun CineDetailScreen(
   // 组件依旧只读 CineTheme.colors —— 没有一处散着写色值。
   // 弹层（功能菜单 / 外部播放器选择）刻意留在 provider 之外：它们不是「这部片的页面」。
   CompositionLocalProvider(LocalCineColors provides colors) {
-    val pulledItemType = item?.Type?.lowercase()?.takeIf { server != null && (it == "movie" || it == "series") }
+    val pulledItemType = item?.Type.pullRefreshDetailType().takeIf { server != null }
     PullRefreshBox(
       isRefreshing = isRefreshing,
       onRefresh = { load(force = true, pulledItemType = pulledItemType) },
@@ -430,14 +432,14 @@ fun CineDetailScreen(
               onOpenEpisode = { episode -> episode.Id?.let { backStack.add(EmbyDetailScreen(it, episode.displayTitle())) } },
             )
           }
-        } else if (loaded.Type.equals("Episode", ignoreCase = true) || loaded.Type.equals("Movie", ignoreCase = true)) {
+        } else if (loaded.Type.usesEmbyMediaDetail()) {
           server?.let { currentServer ->
             EmbyMediaDetailContent(
               item = loaded,
               server = currentServer,
               viewModel = viewModel,
               detailEntryId = detailEntryId,
-              movieRefreshRevision = movieRefreshRevision,
+              mediaRefreshRevision = mediaRefreshRevision,
               modifier = Modifier,
               onBack = { backStack.removeLastOrNull() },
               onOpenEpisode = replaceEpisode,

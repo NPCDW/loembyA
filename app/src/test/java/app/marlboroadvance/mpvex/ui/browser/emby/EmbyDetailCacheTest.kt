@@ -35,21 +35,26 @@ class EmbyDetailCacheTest {
     assertEquals(4, queries.size)
   }
 
-  @Test fun moviePullReadsFreshMetadataDespiteRecentCache() = runTest {
+  @Test fun moviePullReadsFreshMetadataDespiteRecentCache() = verifyMediaPull("Movie")
+
+  @Test fun episodePullReadsFreshMetadataDespiteRecentCache() = verifyMediaPull("Episode")
+
+  private fun verifyMediaPull(type: String) = runTest {
     val cache = BrowseResultCache(clock = { 0L }, scope = backgroundScope)
-    val previous = EmbyItem(Id = "movie", Type = "Movie", Overview = "Before")
+    val previous = EmbyItem(Id = "item", Type = type, Overview = "Before")
     val updated = previous.copy(Overview = "After")
-    val query = EmbyDetailQueries.detail("movie")
+    val query = EmbyDetailQueries.detail("item")
     cache.put("owner", query, previous)
     var published = previous
     var requests = 0
 
+    assertTrue(type.usesEmbyMediaDetail())
     cache.loadScreenDetail(
       owner = "owner",
-      itemId = "movie",
+      itemId = "item",
       force = false,
       isCurrent = { true },
-      pulledItemType = "movie",
+      pulledItemType = type.pullRefreshDetailType(),
       publish = { published = it },
     ) {
       requests++

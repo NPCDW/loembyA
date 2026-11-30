@@ -10,6 +10,7 @@
 ## Project shape and identifiers
 
 - This is one Gradle application module, `:app`, written primarily in Kotlin with Jetpack Compose. Classic and Cine are two presentation styles in the same app; they share domain, data, navigation contracts, and player behavior. Do not fork business logic by UI style.
+- Movie and single-episode (Episode) details are one shared page (`EmbyMediaDetailContent`) in both Classic and Cine. Unless the user explicitly distinguishes them, a request about either detail page applies to both and must use the same page behavior.
 - The Kotlin/Android namespace is `app.marlboroadvance.mpvex`. The base application ID is `com.github.npcdw.loembya`; debug is `com.github.npcdw.loembya.debug`, preview is `com.github.npcdw.loembya.preview`, and release uses the base ID.
 - Namespace, source package, application ID, Room schema identity, storage keys, and signing identity are different concerns. Never infer an install package from the namespace or migrate internal identities merely because an application ID changes.
 

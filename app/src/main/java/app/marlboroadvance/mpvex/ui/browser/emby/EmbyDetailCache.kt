@@ -12,6 +12,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
+internal fun String?.usesEmbyMediaDetail(): Boolean =
+  equals("Movie", ignoreCase = true) || equals("Episode", ignoreCase = true)
+
+internal fun String?.pullRefreshDetailType(): String? = takeIf {
+  it.usesEmbyMediaDetail() || it.equals("Series", ignoreCase = true)
+}
+
 internal object EmbyDetailQueries {
   fun detail(itemId: String): String = EmbyBrowseCache.query("detail-v1", itemId)
   fun seasons(seriesId: String): String = EmbyBrowseCache.query("seasons-v1", seriesId)

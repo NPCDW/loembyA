@@ -90,7 +90,7 @@ private val EpisodeSelectionSaver = listSaver<EpisodeSelection?, Int>(
   restore = { if (it.isEmpty()) null else EpisodeSelection(it[0], it[1], it[2], it[3]) },
 )
 
-private class MoviePlaybackSelectionMemory {
+private class MediaPlaybackSelectionMemory {
   var automaticVersionPolicy: String? = null
   var manualChoice: Pair<List<EmbyMediaSource>, EpisodeSelection>? = null
 
@@ -99,7 +99,7 @@ private class MoviePlaybackSelectionMemory {
   }
 }
 
-internal fun remapMovieSelection(
+internal fun remapMediaSelection(
   previousSources: List<EmbyMediaSource>,
   selection: EpisodeSelection,
   sources: List<EmbyMediaSource>,
@@ -137,7 +137,7 @@ internal fun EmbyMediaDetailContent(
   onOpenSeries: (EmbyItem) -> Unit,
   onOpenPerson: (EmbyPerson) -> Unit,
   modifier: Modifier = Modifier,
-  movieRefreshRevision: Int = 0,
+  mediaRefreshRevision: Int = 0,
 ) {
   val isEpisode = item.Type.equals("Episode", ignoreCase = true)
   val isMovie = item.Type.equals("Movie", ignoreCase = true)
@@ -153,15 +153,15 @@ internal fun EmbyMediaDetailContent(
   var selection by rememberSaveable(item.Id, server.sourceKey, server.remoteId, sourceIdentity, stateSaver = EpisodeSelectionSaver) {
     mutableStateOf<EpisodeSelection?>(null)
   }
-  val movieSelectionMemory = if (isMovie) remember(item.Id, server) { MoviePlaybackSelectionMemory() } else null
+  val selectionMemory = remember(item.Id, server) { MediaPlaybackSelectionMemory() }
   fun choosePlayback(selected: EpisodeSelection) {
     selection = selected
-    movieSelectionMemory?.rememberChoice(sources, selected, baseline)
+    selectionMemory.rememberChoice(sources, selected, baseline)
   }
   val savedSelection = selection
   val savedBaseline = baseline
-  if (movieSelectionMemory != null && savedSelection != null && savedBaseline != null) {
-    SideEffect { movieSelectionMemory.rememberChoice(sources, savedSelection, savedBaseline) }
+  if (savedSelection != null && savedBaseline != null) {
+    SideEffect { selectionMemory.rememberChoice(sources, savedSelection, savedBaseline) }
   }
   var configurationFailed by remember(item.Id, server) { mutableStateOf(false) }
   var configRetry by remember(item.Id, server) { mutableIntStateOf(0) }
@@ -213,8 +213,8 @@ internal fun EmbyMediaDetailContent(
     mediaArtworkUrls(server, item, backdropFirst = isMovie)
   }
 
-  // An explicit Movie reload can confirm a DTO equal to the previous read after a local action.
-  LaunchedEffect(item.UserData, movieRefreshRevision) { item.UserData?.let { userData = it } }
+  // An explicit reload can return user data equal to the prior read after a local action.
+  LaunchedEffect(item.UserData, mediaRefreshRevision) { item.UserData?.let { userData = it } }
   LaunchedEffect(item.Id, server.id, source?.Id, sources.size) {
     val itemId = item.Id
     val sourceId = source?.Id
@@ -229,12 +229,12 @@ internal fun EmbyMediaDetailContent(
     if (baseline != null || sources.isEmpty()) return@LaunchedEffect
     configurationFailed = false
     try {
-      val policy = movieSelectionMemory?.automaticVersionPolicy ?: viewModel.loadEpisodePlaybackConfiguration(server)
-        .automaticVersionPolicy.also { movieSelectionMemory?.automaticVersionPolicy = it }
+      val policy = selectionMemory.automaticVersionPolicy ?: viewModel.loadEpisodePlaybackConfiguration(server)
+        .automaticVersionPolicy.also { selectionMemory.automaticVersionPolicy = it }
       val initial = initialEpisodeSelection(sources, server, policy)
       baseline = initial
-      selection = movieSelectionMemory?.manualChoice?.let { (previousSources, previousSelection) ->
-        remapMovieSelection(previousSources, previousSelection, sources, server)
+      selection = selectionMemory.manualChoice?.let { (previousSources, previousSelection) ->
+        remapMediaSelection(previousSources, previousSelection, sources, server)
       } ?: initial
     } catch (error: CancellationException) { throw error } catch (_: Exception) { configurationFailed = true }
   }

@@ -38,7 +38,7 @@ class EmbyEpisodeDetailPresentationTest {
     assertEquals(EpisodeSelection(2, 1, 0, 0), changeEpisodeVersion(listOf(low, high), server, 2))
   }
 
-  @Test fun movieChoiceFollowsSourceAndTrackIdentityWhenRefreshReordersThem() {
+  @Test fun mediaChoiceFollowsSourceAndTrackIdentityWhenRefreshReordersThem() {
     val secondAudio = EmbyMediaStream(Index = 12, Type = "Audio")
     val before = low.copy(MediaStreams = low.MediaStreams.orEmpty() + secondAudio)
     val after = low.copy(MediaStreams = listOf(secondAudio) + low.MediaStreams.orEmpty())
@@ -46,9 +46,9 @@ class EmbyEpisodeDetailPresentationTest {
 
     assertEquals(
       EpisodeSelection(version = 2, video = 1, audio = 1, subtitle = -1),
-      remapMovieSelection(listOf(before, high), choice, listOf(high, after), server),
+      remapMediaSelection(listOf(before, high), choice, listOf(high, after), server),
     )
-    assertNull(remapMovieSelection(listOf(before, high), choice, listOf(high), server))
+    assertNull(remapMediaSelection(listOf(before, high), choice, listOf(high), server))
   }
 
   @Test fun durationComesOnlyFromTheSelectedVersion() {
