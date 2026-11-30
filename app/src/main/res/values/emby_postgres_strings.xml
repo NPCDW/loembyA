@@ -2,8 +2,6 @@
 <resources>
     <string name="emby_shared_loading">Loading servers from PostgreSQL…</string>
     <string name="emby_shared_load_failed">Unable to load shared server configurations.</string>
-    <string name="emby_shared_retry">Retry</string>
-    <string name="emby_shared_refresh">Refresh shared configurations</string>
     <string name="emby_shared_empty">No Emby servers in the shared database</string>
     <string name="emby_shared_operation_failed">The operation failed. Check the connection or account and retry. No successful save was confirmed.</string>
     <string name="emby_shared_error_config">The PostgreSQL configuration is invalid. Review the database settings.</string>

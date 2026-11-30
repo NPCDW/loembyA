@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -51,9 +52,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -135,6 +134,8 @@ import app.marlboroadvance.mpvex.domain.playbackstate.repository.PlaybackStateRe
 import app.marlboroadvance.mpvex.presentation.Screen
 import app.marlboroadvance.mpvex.presentation.components.ConfirmDialog
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshStateContent
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbyImage
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbySeriesDetailContent
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbySeasonDetailContent
@@ -189,7 +190,7 @@ data class EmbyDetailScreen(
       mutableStateOf(initialServer?.let { EmbyDetailCache.item(it, itemId) })
     }
     var isLoading by remember(itemId, initialServer) { mutableStateOf(item == null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember(itemId, initialServer) { mutableStateOf<String?>(null) }
     // 下拉刷新的转圈状态（转完由 PullRefreshBox 自己收起）
     val isRefreshing = remember { mutableStateOf(false) }
     // 收藏请求进行中：挡住连点。否则「点了取消、请求还没回来又点一下」会拿旧状态
@@ -250,7 +251,10 @@ data class EmbyDetailScreen(
 
     suspend fun load(force: Boolean = false) {
       // 冷启动时当前服务器可能还没恢复，这里等一下，避免静默不加载
-      val current = viewModel.currentServerOrAwait() ?: return
+      val current = viewModel.currentServerOrAwait() ?: run {
+        isLoading = false
+        return
+      }
       val hadItem = item != null
       if (!hadItem) isLoading = true
       // Direct detail routes must pass the same policy as browse/play before exposing actions.
@@ -404,234 +408,241 @@ data class EmbyDetailScreen(
       )
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-      when {
-        isLoading && item == null -> EmbySkeletonDetail()
-
-        error != null && item == null -> EmbyEmptyState(
-          message = error ?: "加载失败",
-          buttonText = "重试",
-          onAction = { scope.launch { load() } },
-          isError = true,
-          modifier = Modifier.align(Alignment.Center),
-        )
-
-        else -> {
-          val current = item ?: return@Box
-          val currentServer = server ?: return@Box
-          if (current.Type.equals("Season", ignoreCase = true)) {
-            EmbySeasonDetailContent(
-              season = current,
-              server = currentServer,
-              viewModel = viewModel,
-              onBack = { backStack.removeLastOrNull() },
-              onOpenEpisode = { episode -> episode.Id?.let { pushChild(EmbyDetailScreen(it, episode.displayTitle())) } },
+    val current = item
+    val currentServer = server
+    val currentType = current?.Type?.lowercase()
+    val hasItem = current != null && currentServer != null
+    val hasCollapsingDetail = hasItem && currentType !in setOf("season", "episode", "movie") &&
+      (currentType == "series" || automaticVersionPolicy != null)
+    PullRefreshBox(
+      isRefreshing = isRefreshing,
+      onRefresh = {
+        load()
+        if (hasCollapsingDetail) recommendReloadKey++
+      },
+      // 正常详情仍要求列表贴顶、封面完全展开。首屏错误没有封面，不受该闸门影响。
+      enabled = !isLoading && (!hasItem || (hasCollapsingDetail && collapse.isExpanded)),
+      listState = listState.takeIf { hasCollapsingDetail },
+      modifier = Modifier.fillMaxSize(),
+    ) {
+      if (current == null || currentServer == null) {
+        if (isLoading) {
+          EmbySkeletonDetail()
+        } else {
+          PullRefreshStateContent {
+            ClassicPullRefreshEmptyState(
+              message = error ?: "当前服务器不可用",
+              isError = true,
+              modifier = Modifier.align(Alignment.Center),
             )
-            return@Box
           }
-          if (current.Type.equals("Episode", ignoreCase = true) || current.Type.equals("Movie", ignoreCase = true)) {
-            EmbyMediaDetailContent(
-              item = current,
-              server = currentServer,
-              viewModel = viewModel,
-              detailEntryId = detailEntryId,
-              onBack = { backStack.removeLastOrNull() },
-              onOpenEpisode = replaceEpisode,
-              onOpenSeries = { series -> series.Id?.let { pushChild(EmbyDetailScreen(it, series.Name.orEmpty())) } },
-              onOpenPerson = { person -> person.Id?.let { pushChild(EmbyPersonScreen(it, person.Name.orEmpty(), person.PrimaryImageTag)) } },
-            )
-            return@Box
-          }
-          if (!current.Type.equals("Series", ignoreCase = true) && automaticVersionPolicy == null) {
-            val configurationError = playbackConfigurationError
-            if (configurationError == null) {
-              Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                app.marlboroadvance.mpvex.ui.theme.AppLoadingIndicator()
-              }
-            } else {
-              EmbyEmptyState(
-                message = configurationError,
-                buttonText = "重试",
-                onAction = { playbackConfigurationRetry++ },
-                isError = true,
-                modifier = Modifier.align(Alignment.Center),
-              )
+        }
+        IconButton(
+          onClick = { backStack.removeLastOrNull() },
+          modifier = Modifier.align(Alignment.TopStart).statusBarsPadding(),
+        ) {
+          Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+        }
+      } else {
+        if (current.Type.equals("Season", ignoreCase = true)) {
+          EmbySeasonDetailContent(
+            season = current,
+            server = currentServer,
+            viewModel = viewModel,
+            onBack = { backStack.removeLastOrNull() },
+            onOpenEpisode = { episode -> episode.Id?.let { pushChild(EmbyDetailScreen(it, episode.displayTitle())) } },
+          )
+          return@PullRefreshBox
+        }
+        if (current.Type.equals("Episode", ignoreCase = true) || current.Type.equals("Movie", ignoreCase = true)) {
+          EmbyMediaDetailContent(
+            item = current,
+            server = currentServer,
+            viewModel = viewModel,
+            detailEntryId = detailEntryId,
+            onBack = { backStack.removeLastOrNull() },
+            onOpenEpisode = replaceEpisode,
+            onOpenSeries = { series -> series.Id?.let { pushChild(EmbyDetailScreen(it, series.Name.orEmpty())) } },
+            onOpenPerson = { person -> person.Id?.let { pushChild(EmbyPersonScreen(it, person.Name.orEmpty(), person.PrimaryImageTag)) } },
+          )
+          return@PullRefreshBox
+        }
+        if (!current.Type.equals("Series", ignoreCase = true) && automaticVersionPolicy == null) {
+          val configurationError = playbackConfigurationError
+          if (configurationError == null) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+              app.marlboroadvance.mpvex.ui.theme.AppLoadingIndicator()
             }
-            return@Box
+          } else {
+            EmbyEmptyState(
+              message = configurationError,
+              buttonText = "重试",
+              onAction = { playbackConfigurationRetry++ },
+              isError = true,
+              modifier = Modifier.align(Alignment.Center),
+            )
           }
-          val policy = automaticVersionPolicy ?: "high-resolution"
-          val playSourceId = effectiveEmbyMediaSourceId(current, selectedMediaSourceId, policy)
-          // 版本显示名（与下拉框里显示的**一模一样**）——播放页顶栏据此显示「正在播的是哪个版本」。
-          // 单版本条目为 null：那时片名后面不该多出一截。
-          // ⚠️ 这个名字必须由 UI 传下去，不能让播放页自己重算：两边算出不同标签就会出现
-          //   「下拉里写着 1080P、播放页顶栏写着别的」。
-          val playSourceLabel = playSourceId
-            ?.let { id -> current.MediaSources.orEmpty().firstOrNull { it.Id == id } }
-            ?.let { embyMediaSourceLabel(it) }
-          // ── 下拉刷新 ──
-          // 详情页的数据（进度、已看状态、演员、推荐）都是进页面那一次拉回来的，
-          // 从播放器返回时虽然有 800ms 延迟的自动刷新，但用户手动拉一下仍然是最直接的重取方式。
-          // 新版折叠头部已经**不再消费任何手势**（封面高度只是列表滚动位置的函数），
-          // 所以这里只要老老实实把 listState 传进去 + 加一道「封面已完全展开」的闸门，
-          // 两者就不会再抢手势：
-          //  - `listState` ⇒ PullRefreshBox 只在列表贴顶时才接管下拉；
-          //  - `enabled = collapse.isExpanded` ⇒ 封面还没完全放回来时，下拉继续归列表
-          //    （那段下拉本来就是「把封面滚回来」用的）。
-          PullRefreshBox(
-            isRefreshing = isRefreshing,
-            // 下拉刷新：详情 + 两块推荐一起重取（推荐靠 recommendReloadKey 触发上面那个
-            // LaunchedEffect；不加这一句的话下拉只会刷新详情，推荐原地不动）。
-            onRefresh = {
-              load()
-              recommendReloadKey++
-            },
-            enabled = collapse.isExpanded,
+          return@PullRefreshBox
+        }
+        val policy = automaticVersionPolicy ?: "high-resolution"
+        val playSourceId = effectiveEmbyMediaSourceId(current, selectedMediaSourceId, policy)
+        // 版本显示名（与下拉框里显示的**一模一样**）——播放页顶栏据此显示「正在播的是哪个版本」。
+        // 单版本条目为 null：那时片名后面不该多出一截。
+        // ⚠️ 这个名字必须由 UI 传下去，不能让播放页自己重算：两边算出不同标签就会出现
+        //   「下拉里写着 1080P、播放页顶栏写着别的」。
+        val playSourceLabel = playSourceId
+          ?.let { id -> current.MediaSources.orEmpty().firstOrNull { it.Id == id } }
+          ?.let { embyMediaSourceLabel(it) }
+        if (current.Type.equals("Series", ignoreCase = true)) {
+          EmbySeriesDetailContent(
+            item = current,
+            server = currentServer,
+            viewModel = viewModel,
             listState = listState,
-            modifier = Modifier.fillMaxSize(),
+            onBack = { backStack.removeLastOrNull() },
+            onOpenSeason = { season ->
+              season.Id?.let {
+                pushChild(EmbyDetailScreen(it, season.Name.orEmpty()))
+              }
+            },
+            onOpenPerson = { person ->
+              person.Id?.let { pushChild(EmbyPersonScreen(it, person.Name.orEmpty(), person.PrimaryImageTag)) }
+            },
+            onOpenStudio = { studio ->
+              pushChild(EmbyTagItemsScreen(studio.Name.orEmpty(), "studio", studio.Id.orEmpty()))
+            },
+          )
+        } else {
+          DetailBody(
+            item = current,
+            server = currentServer,
+            listState = listState,
+            collapse = collapse,
+            effectiveSourceId = playSourceId,
+            automaticVersionPolicy = policy,
+            // 剧照当封面区的整张背景图用，所以要按屏幕级别的宽度取（1080 足够铺满常见机型）：
+            // 之前取 128px 是为了「放大即虚化」的糊底效果，用户不喜欢 —— 现在直接看清晰大图。
+            // EmbyImageLoader 的 maxWidth 只做客户端降采样、不会改写 URL，
+            // 所以尺寸必须从源头（这个 URL）给定。
+            backdropUrl = viewModel.imageUrl(currentServer, current, "Backdrop", 1080),
+            posterUrl = viewModel.imageUrl(currentServer, current, "Primary", 600),
+            onPlay = { resume ->
+              // 已经点过一次就别再放一次（连点会起两个播放页）
+              if (!playLaunching) {
+                playLaunching = true
+                scope.launch {
+                  try {
+                    viewModel.play(
+                      currentServer,
+                      current,
+                      resume,
+                      selectedMediaSourceId,
+                      mediaSourceLabel = playSourceLabel,
+                    )
+                  } finally {
+                    // ⚠️ 只在**没成功拉起播放器**时复位（比如解析失败 / 抛异常），
+                    //  成功拉起时本页已经不显示了，复位也会随重组被丢掉；
+                    //  但若这里无条件复位，慢路径下会让转圈提前消失、用户又能连点。
+                    playLaunching = false
+                  }
+                }
+              }
+            },
+            playLaunching = playLaunching,
+            // 电视剧「从头播放」：走独立的入口，不受大按钮「挑有进度的那集」影响。
+            onPlayFromStart = {
+              if (!playLaunching) {
+                playLaunching = true
+                scope.launch {
+                  try {
+                    viewModel.play(
+                      currentServer,
+                      current,
+                      0L,
+                      selectedMediaSourceId,
+                      mediaSourceLabel = playSourceLabel,
+                      fromStart = true,
+                    )
+                  } finally {
+                    playLaunching = false
+                  }
+                }
+              }
+            },
+            onSelectMediaSource = { selectedMediaSourceId = it },
+            versionResumeSeconds = versionResumeSeconds,
+            onBack = { backStack.removeLastOrNull() },
+            onPersonClick = { pid, pname, tag ->
+              pushChild(
+                EmbyPersonScreen(personId = pid, personName = pname, personImageTag = tag),
+              )
+            },
+            // 点类型 / 标签 / 工作室 chip：进「按该维度找片」的结果页
+            onMetaClick = { keyword, kind, filterId ->
+              pushChild(
+                EmbyTagItemsScreen(keyword = keyword, kind = kind, filterId = filterId),
+              )
+            },
+            // 推荐（按演员 / 导演）与同类型推荐的数据：由本层加载好后传进去，
+            // 详情区内只负责画 —— 避免滚动时 item 被回收 / 重组而反复发请求。
+            recommendItems = recommendItems,
+            genreRecommendLabel = genreRecommendLabel,
+            genreRecommendItems = genreRecommendItems,
+            // 点推荐卡片：同一位演员 / 导演的另一部片子，直接再开一层详情页
+            onRecommendClick = { id, name ->
+              pushChild(EmbyDetailScreen(itemId = id, title = name))
+            },
+            episodes = seriesEpisodes,
+            relatedEpisodes = relatedEpisodes,
+            // 点某一集 = 播这一集（并带后续连播）。
+            // ⚠️ 这里**不要**再走详情页的 playLaunching 闸门：那个闸门是给
+            //    「点播放按钮」防连点用的，而分集卡片各自独立，连点不同集是正常操作。
+            onPlayEpisode = { episode, resume ->
+              val currentServer = server
+              // 服务器尚未解析出来时点集：不静默吞掉点击，也不带着 null 往下走
+              //（launchPlaylist 的 server 不可空）。此时页面下方就是加载态，
+              // 用户再点一次即可 —— 比「点下去什么都没发生」好排查。
+              if (currentServer != null) {
+                scope.launch {
+                  // 点某一集时把**整季**带进播放队列（从这一集起），而不是只播这一条：
+                  // - 队列里有兄弟集 ⇒ 片尾能自动连播、切集时标题对得上；
+                  // - 队列里每条都带着自己的集号 ⇒ 弹幕按真实集号匹配，
+                  //   否则单独播第 5 集时队列只有 1 条，弹幕会取成第 1 集。
+                  val startAt = seriesEpisodes.indexOfFirst { it.Id == episode.Id }
+                    .takeIf { it >= 0 } ?: 0
+                  // 单集详情页没有 seriesEpisodes，队列只有这一条 ⇒ 追「同季」的后续：
+                  // 否则从第 3 集点进去就再也连播不到第 4 集（片尾只能退出）。
+                  val base = seriesEpisodes.ifEmpty {
+                    relatedEpisodes.sameSeason.ifEmpty { listOf(episode) }
+                  }
+                  val from = base.indexOfFirst { it.Id == episode.Id }.takeIf { it >= 0 } ?: 0
+                  val queue = base.drop(from).ifEmpty { listOf(episode) }
+                  viewModel.launchPlaylist(
+                    server = currentServer,
+                    items = queue,
+                    resumeSeconds = resume,
+                  )
+                }
+              }
+            },
+            // 长按某一集 = 进这一集的详情页（看简介 / 换版本 / 换音轨）
+            onOpenEpisode = { epId, epName ->
+              pushChild(EmbyDetailScreen(itemId = epId, title = epName))
+            },
+            // 分集卡上的「下载这一集」：状态直接从已有的 downloadTasks 里查，
+            // 不额外发请求 —— 下载管理页与本页看的是同一份 Flow。
+            // 整季批量下载：只挑**还没下过、没在队列里**的集，重复入队会刷一堆
+            // 「已在下载列表中」的提示，而这里用户是明确要「补齐这一季」。
+            // 全部下过 → 直接给一句提示，不要静默什么都不发生。
+          )
+        }
+        if (collapse.isExpanded && !isRefreshing.value) {
+          Surface(
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 12.dp),
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
           ) {
-            if (current.Type.equals("Series", ignoreCase = true)) {
-              EmbySeriesDetailContent(
-                item = current,
-                server = currentServer,
-                viewModel = viewModel,
-                listState = listState,
-                onBack = { backStack.removeLastOrNull() },
-                onOpenSeason = { season ->
-                  season.Id?.let {
-                    pushChild(EmbyDetailScreen(it, season.Name.orEmpty()))
-                  }
-                },
-                onOpenPerson = { person ->
-                  person.Id?.let { pushChild(EmbyPersonScreen(it, person.Name.orEmpty(), person.PrimaryImageTag)) }
-                },
-                onOpenStudio = { studio ->
-                  pushChild(EmbyTagItemsScreen(studio.Name.orEmpty(), "studio", studio.Id.orEmpty()))
-                },
-              )
-            } else {
-              DetailBody(
-                item = current,
-                server = currentServer,
-                listState = listState,
-                collapse = collapse,
-                effectiveSourceId = playSourceId,
-                automaticVersionPolicy = policy,
-                // 剧照当封面区的整张背景图用，所以要按屏幕级别的宽度取（1080 足够铺满常见机型）：
-                // 之前取 128px 是为了「放大即虚化」的糊底效果，用户不喜欢 —— 现在直接看清晰大图。
-                // EmbyImageLoader 的 maxWidth 只做客户端降采样、不会改写 URL，
-                // 所以尺寸必须从源头（这个 URL）给定。
-                backdropUrl = viewModel.imageUrl(currentServer, current, "Backdrop", 1080),
-                posterUrl = viewModel.imageUrl(currentServer, current, "Primary", 600),
-                onPlay = { resume ->
-                  // 已经点过一次就别再放一次（连点会起两个播放页）
-                  if (!playLaunching) {
-                    playLaunching = true
-                    scope.launch {
-                      try {
-                        viewModel.play(
-                          currentServer,
-                          current,
-                          resume,
-                          selectedMediaSourceId,
-                          mediaSourceLabel = playSourceLabel,
-                        )
-                      } finally {
-                        // ⚠️ 只在**没成功拉起播放器**时复位（比如解析失败 / 抛异常），
-                        //  成功拉起时本页已经不显示了，复位也会随重组被丢掉；
-                        //  但若这里无条件复位，慢路径下会让转圈提前消失、用户又能连点。
-                        playLaunching = false
-                      }
-                    }
-                  }
-                },
-                playLaunching = playLaunching,
-                // 电视剧「从头播放」：走独立的入口，不受大按钮「挑有进度的那集」影响。
-                onPlayFromStart = {
-                  if (!playLaunching) {
-                    playLaunching = true
-                    scope.launch {
-                      try {
-                        viewModel.play(
-                          currentServer,
-                          current,
-                          0L,
-                          selectedMediaSourceId,
-                          mediaSourceLabel = playSourceLabel,
-                          fromStart = true,
-                        )
-                      } finally {
-                        playLaunching = false
-                      }
-                    }
-                  }
-                },
-                onSelectMediaSource = { selectedMediaSourceId = it },
-                versionResumeSeconds = versionResumeSeconds,
-                onBack = { backStack.removeLastOrNull() },
-                onPersonClick = { pid, pname, tag ->
-                  pushChild(
-                    EmbyPersonScreen(personId = pid, personName = pname, personImageTag = tag),
-                  )
-                },
-                // 点类型 / 标签 / 工作室 chip：进「按该维度找片」的结果页
-                onMetaClick = { keyword, kind, filterId ->
-                  pushChild(
-                    EmbyTagItemsScreen(keyword = keyword, kind = kind, filterId = filterId),
-                  )
-                },
-                // 推荐（按演员 / 导演）与同类型推荐的数据：由本层加载好后传进去，
-                // 详情区内只负责画 —— 避免滚动时 item 被回收 / 重组而反复发请求。
-                recommendItems = recommendItems,
-                genreRecommendLabel = genreRecommendLabel,
-                genreRecommendItems = genreRecommendItems,
-                // 点推荐卡片：同一位演员 / 导演的另一部片子，直接再开一层详情页
-                onRecommendClick = { id, name ->
-                  pushChild(EmbyDetailScreen(itemId = id, title = name))
-                },
-                episodes = seriesEpisodes,
-                relatedEpisodes = relatedEpisodes,
-                // 点某一集 = 播这一集（并带后续连播）。
-                // ⚠️ 这里**不要**再走详情页的 playLaunching 闸门：那个闸门是给
-                //    「点播放按钮」防连点用的，而分集卡片各自独立，连点不同集是正常操作。
-                onPlayEpisode = { episode, resume ->
-                  val currentServer = server
-                  // 服务器尚未解析出来时点集：不静默吞掉点击，也不带着 null 往下走
-                  //（launchPlaylist 的 server 不可空）。此时页面下方就是加载态，
-                  // 用户再点一次即可 —— 比「点下去什么都没发生」好排查。
-                  if (currentServer != null) {
-                    scope.launch {
-                      // 点某一集时把**整季**带进播放队列（从这一集起），而不是只播这一条：
-                      // - 队列里有兄弟集 ⇒ 片尾能自动连播、切集时标题对得上；
-                      // - 队列里每条都带着自己的集号 ⇒ 弹幕按真实集号匹配，
-                      //   否则单独播第 5 集时队列只有 1 条，弹幕会取成第 1 集。
-                      val startAt = seriesEpisodes.indexOfFirst { it.Id == episode.Id }
-                        .takeIf { it >= 0 } ?: 0
-                      // 单集详情页没有 seriesEpisodes，队列只有这一条 ⇒ 追「同季」的后续：
-                      // 否则从第 3 集点进去就再也连播不到第 4 集（片尾只能退出）。
-                      val base = seriesEpisodes.ifEmpty {
-                        relatedEpisodes.sameSeason.ifEmpty { listOf(episode) }
-                      }
-                      val from = base.indexOfFirst { it.Id == episode.Id }.takeIf { it >= 0 } ?: 0
-                      val queue = base.drop(from).ifEmpty { listOf(episode) }
-                      viewModel.launchPlaylist(
-                        server = currentServer,
-                        items = queue,
-                        resumeSeconds = resume,
-                      )
-                    }
-                  }
-                },
-                // 长按某一集 = 进这一集的详情页（看简介 / 换版本 / 换音轨）
-                onOpenEpisode = { epId, epName ->
-                  pushChild(EmbyDetailScreen(itemId = epId, title = epName))
-                },
-                // 分集卡上的「下载这一集」：状态直接从已有的 downloadTasks 里查，
-                // 不额外发请求 —— 下载管理页与本页看的是同一份 Flow。
-                // 整季批量下载：只挑**还没下过、没在队列里**的集，重复入队会刷一堆
-                // 「已在下载列表中」的提示，而这里用户是明确要「补齐这一季」。
-                // 全部下过 → 直接给一句提示，不要静默什么都不发生。
-              )
-            }
+            PullRefreshHint(Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
           }
         }
       }

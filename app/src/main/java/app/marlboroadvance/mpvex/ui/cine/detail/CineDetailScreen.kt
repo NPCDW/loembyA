@@ -63,6 +63,9 @@ import app.marlboroadvance.mpvex.domain.emby.EmbyPerson
 import app.marlboroadvance.mpvex.domain.emby.EmbyRepository
 import app.marlboroadvance.mpvex.domain.emby.EmbyTicks
 import app.marlboroadvance.mpvex.domain.emby.displayTitle
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshStateContent
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyDetailCache
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyDetailScreen
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyPersonScreen
@@ -153,8 +156,8 @@ fun CineDetailScreen(
     mutableStateOf(initialServer?.let { EmbyDetailCache.item(it, itemId) })
   }
   var loading by remember(itemId, initialServer) { mutableStateOf(item == null) }
-  var error by remember(itemId) { mutableStateOf<String?>(null) }
-  var reloadTick by remember(itemId) { mutableIntStateOf(0) }
+  var error by remember(itemId, initialServer) { mutableStateOf<String?>(null) }
+  val isRefreshing = remember { mutableStateOf(false) }
 
   var episodes by remember(itemId) { mutableStateOf<List<EmbyItem>>(emptyList()) }
   var children by remember(itemId) { mutableStateOf<List<EmbyItem>>(emptyList()) }
@@ -173,33 +176,32 @@ fun CineDetailScreen(
   val actionSheet = rememberCineActionSheetState()
 
   suspend fun load(force: Boolean = false) {
-    val current = viewModel.currentServerOrAwait() ?: return
     val hadItem = item != null
     if (!hadItem) loading = true
-    // Direct detail routes must pass the browse/play policy before exposing any actions.
-    runCatching {
-      EmbyDetailCache.loadItem(current, itemId, force) {
+    try {
+      val current = viewModel.currentServerOrAwait() ?: return
+      // Direct detail routes must pass the browse/play policy before exposing any actions.
+      val loaded = EmbyDetailCache.loadItem(current, itemId, force) {
         viewModel.loadItemDetail(current, itemId).also { EmbyItemPolicy.requireSupported(it) }
       }
+      currentCoroutineContext().ensureActive()
+      item = loaded
+      error = null
+    } catch (failure: CancellationException) {
+      throw failure
+    } catch (failure: Exception) {
+      if (!hadItem) {
+        item = null
+        episodes = emptyList()
+        children = emptyList()
+        error = failure.message ?: errorTitle
+      }
+    } finally {
+      loading = false
     }
-      .onSuccess {
-        currentCoroutineContext().ensureActive()
-        item = it
-        error = null
-      }
-      .onFailure {
-        if (it is CancellationException) throw it
-        if (!hadItem) {
-          item = null
-          episodes = emptyList()
-          children = emptyList()
-          error = it.message ?: errorTitle
-        }
-      }
-    loading = false
   }
 
-  LaunchedEffect(itemId, initialServer, reloadTick) { load(force = item != null || reloadTick > 0) }
+  LaunchedEffect(itemId, initialServer) { load(force = item != null) }
 
   // 剧集/季使用共用专属页面；这里仅加载合集的直接子项。
   LaunchedEffect(item?.Id, item?.Type, server?.id) {
@@ -338,7 +340,10 @@ fun CineDetailScreen(
   // 组件依旧只读 CineTheme.colors —— 没有一处散着写色值。
   // 弹层（功能菜单 / 外部播放器选择）刻意留在 provider 之外：它们不是「这部片的页面」。
   CompositionLocalProvider(LocalCineColors provides colors) {
-    Box(
+    PullRefreshBox(
+      isRefreshing = isRefreshing,
+      onRefresh = { load(force = true) },
+      enabled = item == null && !loading,
       modifier = modifier
         .fillMaxSize()
         .background(colors.surface),
@@ -349,17 +354,19 @@ fun CineDetailScreen(
         modifier = Modifier.fillMaxSize(),
       )
 
-      item == null -> CineStatePanel(
-        icon = Icons.Outlined.CloudOff,
-        title = stringResource(R.string.cine_state_error_title),
-        description = error,
-        isError = true,
-        primaryLabel = stringResource(R.string.cine_state_error_action),
-        onPrimary = { reloadTick++ },
-        modifier = Modifier
-          .fillMaxSize()
-          .statusBarsPadding(),
-      )
+      item == null -> PullRefreshStateContent(
+        modifier = Modifier.fillMaxSize().statusBarsPadding().padding(top = space.topBarHeight),
+      ) {
+        CineStatePanel(
+          icon = Icons.Outlined.CloudOff,
+          title = errorTitle,
+          description = error,
+          isError = true,
+        )
+        PullRefreshHint(
+          modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 24.dp),
+        )
+      }
 
       else -> {
         val loaded = item!!

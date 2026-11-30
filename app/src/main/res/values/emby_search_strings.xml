@@ -28,5 +28,4 @@
     <string name="emby_search_reason_source">The source configuration changed. Search again.</string>
     <string name="emby_search_reason_unknown">The search request failed.</string>
     <string name="emby_search_retry">Retry search</string>
-    <string name="emby_search_refresh_sources">Refresh servers</string>
 </resources>

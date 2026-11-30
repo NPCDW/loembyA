@@ -63,9 +63,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.marlboroadvance.mpvex.R
+import app.marlboroadvance.mpvex.database.repository.EmbyServerLoadState
 import app.marlboroadvance.mpvex.domain.emby.EmbyItem
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshStateContent
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyViewModel
 import app.marlboroadvance.mpvex.ui.browser.emby.openEmbyMediaCard
 import app.marlboroadvance.mpvex.ui.browser.emby.discover.SimilarRecommendationViewModel
@@ -100,8 +103,8 @@ import kotlinx.coroutines.launch
  *
  * ## 三种「没内容」必须分开
  * 1. **没连服务器** —— 不是错误，是还没配置：给「添加服务器」；
- * 2. **连上了但报错** —— 给「重试」，图标用 errorContainer 以示区分；
- * 3. **连上了、没报错、就是空的** —— 给「刷新」，说明「服务器上还没有扫描到媒体」。
+ * 2. **连上了但报错** —— 图标用 errorContainer 以示区分，提示下拉刷新；
+ * 3. **连上了、没报错、就是空的** —— 说明「服务器上还没有扫描到媒体」，同样可下拉刷新。
  * 把三者混成一个「暂无内容」是 Classic 的老问题，用户分不清该去配置还是该重试。
  */
 @Composable
@@ -278,29 +281,40 @@ fun CineHomeScreen(
   val noServer = firstLoadDone && server == null && error == null
   val hasAnyContent = resumeUi.isNotEmpty() || latestUi.isNotEmpty() || libraries.isNotEmpty()
   val showSkeleton = !firstLoadDone || (isLoading && !hasAnyContent)
+  val refreshInsets = when {
+    wide -> Modifier.statusBarsPadding().padding(top = space.wideHeaderHeight)
+    !hasAnyContent && (!showSkeleton || isRefreshing.value) ->
+      Modifier.statusBarsPadding().padding(top = space.topBarHeight)
+    else -> Modifier
+  }
 
   Box(modifier = modifier.fillMaxSize()) {
-    when {
-      showSkeleton -> CineHomeSkeleton(
-        heroHeight = heroHeight,
-        wideCardWidth = wideCardWidth,
-        // 宽屏与真实版面同样下移「状态栏 + 顶栏」，否则数据落地的一瞬间整页会往上跳
-        modifier = Modifier
-          .fillMaxSize()
-          .then(
-            if (wide) {
-              Modifier.statusBarsPadding().padding(top = space.wideHeaderHeight)
-            } else {
-              Modifier
-            },
-          ),
-      )
+    PullRefreshBox(
+      isRefreshing = isRefreshing,
+      onRefresh = {
+        viewModel.refreshHomeAndWait()
+        // 正常态下拉仍会给「随便看看」换一批；空态和错误态只重试首页本身。
+        if (hasAnyContent) {
+          viewModel.currentServer.value?.let {
+            mixViewModel.loadMix(it, seed = null, limit = SimilarRecommendationViewModel.HOME_MIX_COUNT).join()
+          }
+        }
+      },
+      modifier = Modifier.fillMaxSize().then(refreshInsets),
+      enabled = !showSkeleton && !noServer && !isLoading,
+      listState = listState.takeIf { hasAnyContent },
+    ) {
+      when {
+        showSkeleton -> CineHomeSkeleton(
+          heroHeight = heroHeight,
+          wideCardWidth = wideCardWidth,
+          modifier = Modifier.fillMaxSize(),
+        )
 
-      noServer -> CinePanelScaffold {
-        CineStatePanel(
+        noServer -> CineStatePanel(
           icon = Icons.Outlined.CloudOff,
           title = stringResource(R.string.cine_state_no_server_title),
-          description = if ((serverConfigState as? app.marlboroadvance.mpvex.database.repository.EmbyServerLoadState.Ready)?.servers?.isNotEmpty() == true) {
+          description = if ((serverConfigState as? EmbyServerLoadState.Ready)?.servers?.isNotEmpty() == true) {
             stringResource(R.string.emby_shared_no_usable_server)
           } else {
             stringResource(R.string.cine_state_no_server_desc)
@@ -308,40 +322,22 @@ fun CineHomeScreen(
           primaryLabel = stringResource(R.string.cine_drawer_server_manage),
           onPrimary = onOpenServerManage,
         )
-      }
 
-      error != null && !hasAnyContent -> CinePanelScaffold {
-        CineStatePanel(
-          icon = Icons.Outlined.CloudOff,
-          title = stringResource(R.string.cine_state_error_title),
-          description = error,
-          isError = true,
-          primaryLabel = stringResource(R.string.cine_state_error_action),
-          onPrimary = { viewModel.refreshHome() },
-        )
-      }
+        !hasAnyContent -> PullRefreshStateContent(Modifier.fillMaxSize()) {
+          val isError = error != null
+          CineStatePanel(
+            icon = if (isError) Icons.Outlined.CloudOff else Icons.Outlined.VideoLibrary,
+            title = stringResource(if (isError) R.string.cine_state_error_title else R.string.cine_state_empty_title),
+            description = error ?: stringResource(R.string.cine_state_empty_desc),
+            isError = isError,
+          )
+          PullRefreshHint(
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+              .padding(bottom = if (wide) 24.dp else space.contentBottomInset),
+          )
+        }
 
-      !hasAnyContent -> CinePanelScaffold {
-        CineStatePanel(
-          icon = Icons.Outlined.VideoLibrary,
-          title = stringResource(R.string.cine_state_empty_title),
-          description = stringResource(R.string.cine_state_empty_desc),
-          primaryLabel = stringResource(R.string.cine_state_error_action),
-          onPrimary = { viewModel.refreshHome() },
-        )
-      }
-
-      else -> {
-        PullRefreshBox(
-          isRefreshing = isRefreshing,
-          onRefresh = {
-            viewModel.refreshHomeAndWait()
-            // 「随便看看」跟着一起换一批，否则下拉刷新后最底下一行还是旧内容
-            server?.let { mixViewModel.loadMix(it, seed = null, limit = SimilarRecommendationViewModel.HOME_MIX_COUNT) }
-          },
-          modifier = Modifier.fillMaxSize(),
-          listState = listState,
-        ) {
+        else -> {
           LazyColumn(
             state = listState,
             modifier = Modifier
@@ -349,17 +345,7 @@ fun CineHomeScreen(
               // 玻璃 Dock / 顶栏 / 搜索胶囊都从这里取模糊底。必须挂在**滚动容器**上：
               // 挂在 item 上时，滚出屏幕的部分就取不到了（Dock 会突然变回纯色）
               .cineHazeSource(LocalCineHaze.current)
-              .navigationBarsPadding()
-              // 宽屏的顶栏是**不吃在 Hero 上**的实体条（见 CineWideHeader），
-              // 内容必须整体下移一个「状态栏 + 64dp」；手机端 Hero 顶到屏幕最上面，
-              // 顶栏用半透明压在上面，所以不加这段内缩。
-              .then(
-                if (wide) {
-                  Modifier.statusBarsPadding().padding(top = space.wideHeaderHeight)
-                } else {
-                  Modifier
-                },
-              ),
+              .navigationBarsPadding(),
             contentPadding = PaddingValues(bottom = space.contentBottomInset),
           ) {
             // ⚠️ Hero 必须是 item 0 且**满宽出血**：折叠进度、视差都直接读它的滚动偏移。
@@ -608,24 +594,6 @@ private const val HERO_MAX_PAGES = 4
  * 任何一次交互（按下 / 拖动 / 翻页）之后都重新给足一整轮，见下面那条 LaunchedEffect。
  */
 private const val HERO_AUTO_ADVANCE_MS = 6_000L
-
-/** 顶部工具栏占位：给出「状态面板别钻到顶栏下面」的统一内缩 */
-@Composable
-private fun CinePanelScaffold(content: @Composable () -> Unit) {
-  val space = CineTheme.space
-  // 宽屏顶栏是 64dp 的实体条，手机上的折叠顶栏是 52dp —— 两者高度不同，
-  // 统一按 52 算的话宽屏空态图标会钻到顶栏底下 12dp
-  val headerHeight = if (rememberCineWide()) space.wideHeaderHeight else space.topBarHeight
-  Box(
-    modifier = Modifier
-      .fillMaxSize()
-      .statusBarsPadding()
-      .padding(top = headerHeight),
-    contentAlignment = Alignment.TopCenter,
-  ) {
-    content()
-  }
-}
 
 /** 按媒体库类型挑图标：与 Emby 的 collectionType 取值一一对应，认不出的一律文件夹 */
 private fun libraryIcon(collectionType: String?): ImageVector = when (collectionType?.lowercase()) {

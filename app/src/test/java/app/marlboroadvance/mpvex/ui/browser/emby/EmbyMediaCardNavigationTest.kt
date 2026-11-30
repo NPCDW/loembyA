@@ -72,12 +72,12 @@ class EmbyMediaCardNavigationTest {
   @Test fun movieAndEpisodeUseSharedMediaDetailWhileBoxSetKeepsFallback() {
     val classic = source("app/marlboroadvance/mpvex/ui/browser/emby/EmbyDetailScreen.kt")
     val cine = source("app/marlboroadvance/mpvex/ui/cine/detail/CineDetailScreen.kt")
+    val mediaContentCall = Regex("""(?m)^( *)EmbyMediaDetailContent\([\s\S]*?^\1\)""")
     listOf(classic, cine).forEach { detail ->
       assertTrue(detail.contains("Type.equals(\"Episode\", ignoreCase = true) ||"))
       assertTrue(detail.contains("Type.equals(\"Movie\", ignoreCase = true)"))
-      assertTrue(detail.contains("EmbyMediaDetailContent("))
       assertFalse(detail.contains("Type.equals(\"BoxSet\", ignoreCase = true) || loaded.Type.equals(\"Movie\""))
-      val sharedCall = detail.substringAfter("EmbyMediaDetailContent(").substringBefore("return@Box")
+      val sharedCall = requireNotNull(mediaContentCall.find(detail)).value
       assertFalse(sharedCall.contains("onOpenGenre"))
       assertFalse(sharedCall.contains("onOpenTag"))
       assertFalse(sharedCall.contains("onOpenStudio"))

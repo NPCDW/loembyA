@@ -32,7 +32,6 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
@@ -107,7 +106,7 @@ private const val SEARCH_AUTOFILL_MAX_PAGES = 10
  * Emby 收藏页：展示服务器上标记为收藏的媒体、演员、类型与工作室。
  *
  * 标题右侧下拉切换 tab（默认影片），各 tab 列表各自缓存一份，来回切换不重复发请求；
- * 顶栏刷新按钮只重拉当前 tab 并作废其缓存。交互与首页一致：单击进详情 / 作品清单，长按影片播放。
+ * 下拉刷新只重拉当前 tab 并作废其缓存。交互与首页一致：单击进详情 / 作品清单，长按影片播放。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -402,7 +401,7 @@ fun EmbyFavoritesScreen(onBackToServers: (() -> Unit)? = null) {
   val gridSource = gridState.pagingSource()
   activeMoviePage.AutoLoadMore(
     source = gridSource,
-    enabled = server != null && tab == FavoriteTab.MOVIE,
+    enabled = server != null && tab == FavoriteTab.MOVIE && items.isNotEmpty(),
     loader = { s, l -> activeMoviePageLoader(server!!)(s, l) },
   )
 
@@ -435,7 +434,6 @@ fun EmbyFavoritesScreen(onBackToServers: (() -> Unit)? = null) {
               browserPreferences.embyFavoritesTab.set(it.name)
             }
           },
-          onRefresh = { scope.launch { load(force = true) } },
         )
     },
   ) { innerPadding ->
@@ -470,190 +468,177 @@ fun EmbyFavoritesScreen(onBackToServers: (() -> Unit)? = null) {
           }
         }
       }
+      val movieBusy = tab == FavoriteTab.MOVIE && (activeMoviePage.loading || activeMoviePage.appending)
       PullRefreshGridBox(
         isRefreshing = isRefreshing,
         onRefresh = { load(force = true) },
+        enabled = !isLoading && !movieBusy,
         gridState = gridState,
         modifier = Modifier.fillMaxSize(),
       ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-      when {
-        // 加载未结束时不下「没有服务器」的判定，避免冷启动闪一下空状态
-        server == null && !isLoading -> EmbyEmptyState(
-          message = "当前服务器不可用",
-          buttonText = "返回服务器列表",
-          onAction = { onBackToServers?.invoke() },
-          modifier = Modifier.align(Alignment.Center),
-        )
-
-        isLoading && items.isEmpty() ->
-          // 骨架屏替代转圈：先摆出网格版式，列表落下时不会整屏跳变
+        if (isLoading && items.isEmpty()) {
           EmbySkeletonGrid(columns = gridColumns.coerceIn(2, 6), ratio = 3f / 4f)
+        } else {
+          LazyVerticalGrid(
+            columns = GridCells.Fixed(gridColumns.coerceIn(2, 6)),
+            state = gridState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = favoritesBottomPadding),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+          ) {
+            when {
+              server == null -> item(key = "favorites-state", span = { GridItemSpan(maxLineSpan) }) {
+                ClassicPullRefreshEmptyState(
+                  message = "当前服务器不可用",
+                  buttonText = "返回服务器列表",
+                  onAction = onBackToServers,
+                )
+              }
 
-        error != null -> EmbyEmptyState(
-          message = error ?: "加载失败",
-          buttonText = "重试",
-          onAction = { scope.launch { load(force = true) } },
-          isError = true,
-          modifier = Modifier.align(Alignment.Center),
-        )
-
-        items.isEmpty() -> EmbyEmptyState(
-          message = when (tab) {
-            FavoriteTab.MOVIE -> "还没有收藏任何媒体"
-            FavoriteTab.ACTOR -> "还没有收藏任何演员"
-            FavoriteTab.GENRE -> "还没有收藏任何类型"
-            FavoriteTab.STUDIO -> "还没有收藏任何工作室"
-          },
-          buttonText = "刷新",
-          onAction = { scope.launch { load(force = true) } },
-          modifier = Modifier.align(Alignment.Center),
-        )
-
-        // 有收藏但被搜索滤空不在这里判，见网格后的空态叠加：
-        // 让网格常驻，否则每敲一个字都可能卸载重建整个网格、封面集体重载。
-
-        tab == FavoriteTab.MOVIE -> LazyVerticalGrid(
-          // 与媒体库页同口径：跟随「每行个数」设置（2~6）
-          columns = GridCells.Fixed(gridColumns.coerceIn(2, 6)),
-          state = gridState,
-          modifier = Modifier.fillMaxSize(),
-          contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = favoritesBottomPadding),
-          horizontalArrangement = Arrangement.spacedBy(12.dp),
-          verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-          items(visibleItems, key = { it.Id ?: it.Name ?: "" }) { item ->
-            val currentServer = server ?: return@items
-            EmbyMediaCard(
-              title = viewModel.displayTitle(item),
-              contentDescription = item.Name,
-              subtitle = item.ProductionYear?.toString(),
-              imageUrl = viewModel.imageUrl(currentServer, item, "Primary", 480),
-              fallbackImageUrl = viewModel.imageUrl(currentServer, item, "Backdrop", 480),
-              progress = itemProgressOf(item),
-              isFavorite = true,
-              onClick = {
-                val id = item.Id
-                if (id != null) backStack.add(EmbyDetailScreen(id, viewModel.displayTitle(item)))
-              },
-              onLongClick = {
-                scope.launch {
-                  viewModel.play(
-                    currentServer,
-                    item,
-                    EmbyTicks.ticksToSeconds(item.UserData?.PlaybackPositionTicks ?: 0L),
+              (error != null && tab != FavoriteTab.MOVIE) ||
+                (items.isEmpty() && (error != null || (tab == FavoriteTab.MOVIE && activeMoviePage.error != null))) ->
+                item(key = "favorites-state", span = { GridItemSpan(maxLineSpan) }) {
+                  ClassicPullRefreshEmptyState(
+                    message = error ?: activeMoviePage.error ?: "加载失败",
+                    isError = true,
                   )
                 }
-              },
-              style = EmbyCardStyle.POSTER,
-              fillWidth = true,
-              // 条目位移动画：切排序时平滑重排
-              modifier = Modifier.animateItem(),
-            )
-          }
-          // 底部状态行：续拉中 / 出错可重试 / 已到底
-          // span = maxLineSpan 让它横跨整行（否则只占一格宽度）
-          item(span = { GridItemSpan(maxLineSpan) }) {
-            EmbyPagingFooter(
-              appending = activeMoviePage.appending,
-              hasMore = activeMoviePage.hasMore,
-              error = activeMoviePage.error,
-              loadedCount = activeMoviePage.items.size,
-              endText = null,
-              onRetry = { scope.launch { server?.let { loadMoreMovies(it) } } },
-            )
-          }
-        }
 
-        tab == FavoriteTab.ACTOR -> LazyVerticalGrid(
-          // 与媒体库「演员」分类同一套版式，同样跟随「每行个数」
-          columns = GridCells.Fixed(gridColumns.coerceIn(2, 6)),
-          state = gridState,
-          modifier = Modifier.fillMaxSize(),
-          contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = favoritesBottomPadding),
-          horizontalArrangement = Arrangement.spacedBy(12.dp),
-          verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-          items(visibleItems, key = { it.Id ?: it.Name ?: "" }) { person ->
-            val currentServer = server ?: return@items
-            EmbyMediaCard(
-              title = person.Name.orEmpty(),
-              subtitle = null,
-              // 人物只有 Primary（头像），人形图标兜底
-              imageUrl = viewModel.imageUrl(currentServer, person, "Primary", 480),
-              progress = null,
-              isFavorite = true,
-              placeholder = Icons.Default.Person,
-              onClick = {
-                val pid = person.Id ?: return@EmbyMediaCard
-                // 进该演员的作品清单页（与详情页点演职员头像同一条路由）
-                backStack.add(
-                  EmbyPersonScreen(
-                    personId = pid,
-                    personName = person.Name.orEmpty(),
-                    personImageTag = person.ImageTags["Primary"],
-                  ),
+              items.isEmpty() -> item(key = "favorites-state", span = { GridItemSpan(maxLineSpan) }) {
+                ClassicPullRefreshEmptyState(
+                  message = when (tab) {
+                    FavoriteTab.MOVIE -> "还没有收藏任何媒体"
+                    FavoriteTab.ACTOR -> "还没有收藏任何演员"
+                    FavoriteTab.GENRE -> "还没有收藏任何类型"
+                    FavoriteTab.STUDIO -> "还没有收藏任何工作室"
+                  },
                 )
-              },
-              style = EmbyCardStyle.POSTER,
-              fillWidth = true,
-              modifier = Modifier.animateItem(),
-            )
-          }
-        }
+              }
 
-        // 类型 / 工作室：点卡片进「该类型 / 工作室下的作品」清单页（与详情页 chip 同一路由）
-        else -> LazyVerticalGrid(
-          columns = GridCells.Fixed(gridColumns.coerceIn(2, 6)),
-          state = gridState,
-          modifier = Modifier.fillMaxSize(),
-          contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = favoritesBottomPadding),
-          horizontalArrangement = Arrangement.spacedBy(12.dp),
-          verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-          items(visibleItems, key = { it.Id ?: it.Name ?: "" }) { facet ->
-            val currentServer = server ?: return@items
-            EmbyMediaCard(
-              title = facet.Name.orEmpty(),
-              subtitle = null,
-              // 类型 / 工作室通常没有 Primary 图，交给卡片默认占位
-              imageUrl = viewModel.imageUrl(currentServer, facet, "Primary", 480),
-              progress = null,
-              isFavorite = true,
-              onClick = {
-                val name = facet.Name ?: return@EmbyMediaCard
-                // 带上条目 Id：结果页顶栏的收藏红心要用它取收藏状态，免得按名字反查。
-                // 清单本身的筛选口径不变 —— 类型仍按名字筛（见 EmbyTagItemsScreen）。
-                backStack.add(
-                  EmbyTagItemsScreen(
-                    keyword = name,
-                    kind = if (tab == FavoriteTab.STUDIO) "studio" else "genre",
-                    filterId = facet.Id.orEmpty(),
-                  ),
-                )
-              },
-              style = EmbyCardStyle.POSTER,
-              fillWidth = true,
-              modifier = Modifier.animateItem(),
-            )
+              else -> {
+                if (visibleItems.isEmpty() && searchQuery.isNotBlank()) {
+                  item(key = "favorites-search-empty", span = { GridItemSpan(maxLineSpan) }) {
+                    ClassicPullRefreshEmptyState(
+                      message = "没有匹配「${searchQuery.trim()}」的收藏",
+                      buttonText = "清空搜索",
+                      onAction = { searchQuery = "" },
+                    )
+                  }
+                } else {
+                  item(key = "favorites-refresh-hint", span = { GridItemSpan(maxLineSpan) }) {
+                    ClassicPullRefreshListHint()
+                  }
+                }
+                when (tab) {
+                  FavoriteTab.MOVIE -> {
+                    items(visibleItems, key = { it.Id ?: it.Name ?: "" }) { item ->
+                      val currentServer = server ?: return@items
+                      EmbyMediaCard(
+                        title = viewModel.displayTitle(item),
+                        contentDescription = item.Name,
+                        subtitle = item.ProductionYear?.toString(),
+                        imageUrl = viewModel.imageUrl(currentServer, item, "Primary", 480),
+                        fallbackImageUrl = viewModel.imageUrl(currentServer, item, "Backdrop", 480),
+                        progress = itemProgressOf(item),
+                        isFavorite = true,
+                        onClick = {
+                          val id = item.Id
+                          if (id != null) backStack.add(EmbyDetailScreen(id, viewModel.displayTitle(item)))
+                        },
+                        onLongClick = {
+                          scope.launch {
+                            viewModel.play(
+                              currentServer,
+                              item,
+                              EmbyTicks.ticksToSeconds(item.UserData?.PlaybackPositionTicks ?: 0L),
+                            )
+                          }
+                        },
+                        style = EmbyCardStyle.POSTER,
+                        fillWidth = true,
+                        // 条目位移动画：切排序时平滑重排
+                        modifier = Modifier.animateItem(),
+                      )
+                    }
+                    // 底部状态行：续拉中 / 出错可重试 / 已到底
+                    // span = maxLineSpan 让它横跨整行（否则只占一格宽度）
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                      EmbyPagingFooter(
+                        appending = activeMoviePage.appending,
+                        hasMore = activeMoviePage.hasMore,
+                        error = activeMoviePage.error,
+                        loadedCount = activeMoviePage.items.size,
+                        endText = null,
+                        onRetry = { scope.launch { server?.let { loadMoreMovies(it) } } },
+                      )
+                    }
+                  }
+
+                  FavoriteTab.ACTOR -> {
+                    items(visibleItems, key = { it.Id ?: it.Name ?: "" }) { person ->
+                      val currentServer = server ?: return@items
+                      EmbyMediaCard(
+                        title = person.Name.orEmpty(),
+                        subtitle = null,
+                        // 人物只有 Primary（头像），人形图标兜底
+                        imageUrl = viewModel.imageUrl(currentServer, person, "Primary", 480),
+                        progress = null,
+                        isFavorite = true,
+                        placeholder = Icons.Default.Person,
+                        onClick = {
+                          val pid = person.Id ?: return@EmbyMediaCard
+                          // 进该演员的作品清单页（与详情页点演职员头像同一条路由）
+                          backStack.add(
+                            EmbyPersonScreen(
+                              personId = pid,
+                              personName = person.Name.orEmpty(),
+                              personImageTag = person.ImageTags["Primary"],
+                            ),
+                          )
+                        },
+                        style = EmbyCardStyle.POSTER,
+                        fillWidth = true,
+                        modifier = Modifier.animateItem(),
+                      )
+                    }
+                  }
+
+                  // 类型 / 工作室：点卡片进该维度下的作品清单（与详情页 chip 同一路由）。
+                  FavoriteTab.GENRE, FavoriteTab.STUDIO -> {
+                    items(visibleItems, key = { it.Id ?: it.Name ?: "" }) { facet ->
+                      val currentServer = server ?: return@items
+                      EmbyMediaCard(
+                        title = facet.Name.orEmpty(),
+                        subtitle = null,
+                        // 类型 / 工作室通常没有 Primary 图，交给卡片默认占位
+                        imageUrl = viewModel.imageUrl(currentServer, facet, "Primary", 480),
+                        progress = null,
+                        isFavorite = true,
+                        onClick = {
+                          val name = facet.Name ?: return@EmbyMediaCard
+                          // 带上条目 Id：结果页顶栏的收藏红心要用它取收藏状态，免得按名字反查。
+                          // 清单本身的筛选口径不变 —— 类型仍按名字筛（见 EmbyTagItemsScreen）。
+                          backStack.add(
+                            EmbyTagItemsScreen(
+                              keyword = name,
+                              kind = if (tab == FavoriteTab.STUDIO) "studio" else "genre",
+                              filterId = facet.Id.orEmpty(),
+                            ),
+                          )
+                        },
+                        style = EmbyCardStyle.POSTER,
+                        fillWidth = true,
+                        modifier = Modifier.animateItem(),
+                      )
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
-
-        // ── 搜索滤空的提示：叠在网格上层，不参与上面的 when 二选一 ──
-        // ⚠️ 若做成 when 分支与网格互斥，中间态滤出 0 条时整个网格会被卸载重建，
-        // 卡片全部重新组合、封面重新加载，表现为搜索时封面闪一下。
-        // ⚠️ 只在真的敲了搜索词时提示：空搜索词下滤空只可能是代码 bug。
-        if (visibleItems.isEmpty() && items.isNotEmpty() && error == null && server != null && searchQuery.isNotBlank()) {
-          EmbyEmptyState(
-            message = "没有匹配「${searchQuery.trim()}」的收藏",
-            buttonText = "清空搜索",
-            onAction = { searchQuery = "" },
-            modifier = Modifier.align(Alignment.Center),
-          )
-        }
-      }
-    }
     }
   }
 
@@ -667,7 +652,6 @@ fun EmbyFavoritesScreen(onBackToServers: (() -> Unit)? = null) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EmbyFavoritesTopBar(
-  onRefresh: () -> Unit,
   onBackToServers: (() -> Unit)? = null,
   /** null = 旧签名调用方（不显示切换器），仅渲染标题与动作键 */
   tab: FavoriteTab? = null,
@@ -692,9 +676,6 @@ private fun EmbyFavoritesTopBar(
       }
     },
     actions = {
-      IconButton(onClick = onRefresh) {
-        Icon(Icons.Default.Refresh, contentDescription = "刷新")
-      }
       // 与首页保持一致：Emby 图标进服务器维护，齿轮进 App 设置
       if (onBackToServers != null) EmbyMaintainButton(onClick = onBackToServers)
       IconButton(onClick = { backStack.add(app.marlboroadvance.mpvex.ui.preferences.PreferencesScreen) }) {

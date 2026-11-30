@@ -41,6 +41,7 @@ fun <T> GenericTracksSheet(
   customMaxWidth: androidx.compose.ui.unit.Dp? = null,
   landscapeSide: Boolean = false,
   header: @Composable () -> Unit = {},
+  beforeTracks: (@Composable () -> Unit)? = null,
   track: @Composable (T) -> Unit = {},
   footer: @Composable () -> Unit = {},
 ) {
@@ -54,6 +55,9 @@ fun <T> GenericTracksSheet(
     Column(modifier) {
       header()
       LazyColumn(state = listState) {
+        if (beforeTracks != null) {
+          item { beforeTracks() }
+        }
         items(tracks) {
           track(it)
         }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -864,7 +865,10 @@ data class EmbyLibraryScreen(
 
     suspend fun load(reset: Boolean) {
       // 冷启动时当前服务器可能还没恢复，这里等一下，避免静默不加载
-      val current = viewModel.currentServerOrAwait() ?: return
+      val current = viewModel.currentServerOrAwait() ?: run {
+        if (reset) isLoading = false
+        return
+      }
       // 续页同一时刻只允许一个在飞：触底回调每个滚动帧都会评估，没有这道闸门
       // 会把同一个 StartIndex 并发拉好几遍（照片网格同款做法）
       if (!reset && loadingMore) return
@@ -1113,7 +1117,7 @@ data class EmbyLibraryScreen(
      * 拉「演员」分类的数据。
      *
      * 与 [load] 完全分开：一次请求拿全（/Persons），不分页、不进媒体缓存、
-     * 不做中文字幕扫描。失败只影响这一屏，给个重试按钮即可。
+     * 不做中文字幕扫描。
      */
     suspend fun loadActors() {
       val current = viewModel.currentServerOrAwait() ?: return
@@ -1227,7 +1231,11 @@ data class EmbyLibraryScreen(
 
     // 距离末尾 2 个条目时续页，不提前一整屏取数。
     LaunchedEffect(gridState, items.size, consumedCount) {
-      snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
+      snapshotFlow {
+        // Skip the full-width hint/state at index 0; it must not move the media paging threshold.
+        gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.takeIf { it > 0 }?.minus(1)
+      }
+
         .collect { lastVisible ->
           // 客户端筛选走全量扫描，没有「下一页」可翻；扫描中也不要再触发普通分页。
           // 判定与 load() 严格一致：中文字幕，或「类型/标签 + 服务器不支持 Id 筛」。
@@ -1764,112 +1772,31 @@ data class EmbyLibraryScreen(
         )
       }
 
-      // ── 4. 媒体网格 ──
-      // 用下拉刷新包裹：返回页面不会自动刷新，只有用户主动下拉才重新拉取
+      val showActors = isActorListMode && !searchActive
+      val showSearchHistory = searchActive && searchQuery.isBlank()
+      val compact = !showActors && viewMode == EmbyLibraryViewMode.COMPACT
       PullRefreshGridBox(
         isRefreshing = isRefreshing,
-        // 演员分类下拉刷新要重拉演员，而不是去重拉媒体。
-        // 刷新后回到顶部（下拉刷新的标准语义）。
-        // 不显式归位的话，LazyGrid 会**按条目 key 锚定滚动位置**：一旦刷新后顺序变了，
-        // 框架会把「刷新前第一屏的那条」重新定位到它在新列表里现在所在的位置 ——
-        // 表现就是「下拉刷新后画面跳到列表中间」。
-        //  · 随机排序：服务端整副牌重洗，锚点条目被甩到中间，跳得最明显（用户反馈）；
-        //  · 混合库 / 家庭视频库：照片与视频混排，顺序也常变；
-        //  · 纯视频库：排序固定、刷新前后同一批同一序，锚点恰好还在原位，所以看不出问题。
-        // ⚠️ 媒体走 `pendingScrollTop`（由 load 在数据落位后归位）；演员列表不经过 load，
-        //   它是一次性拉全的，直接 await 后归位即可。
         onRefresh = {
-          if (isActorListMode) {
+          if (showActors) {
             loadActors()
-            // 演员网格同样有 key 锚定问题（演员顺序会变，刷新后原来的首位演员可能被排到后面）
             gridState.scrollToTop()
           } else {
+            // Drop the previous first-item anchor after new results are applied.
             pendingScrollTop = true
+            val previousScan = scanJob.value
             load(reset = true)
+            // 中文字幕 / 本地类型筛选的全量扫描由独立 Job 执行，等它结束再收起刷新指示器。
+            scanJob.value?.takeIf { it != previousScan }?.join()
           }
         },
+        enabled = !showSearchHistory && !localSearch &&
+          (if (showActors) !actorLoading else !isLoading && !loadingMore && !isScanning),
         gridState = gridState,
         modifier = Modifier.weight(1f).fillMaxWidth(),
       ) {
         when {
-          // ── 「演员」分类：本库演员网格（头像 + 左下角作品数角标），点击进该演员的作品 ──
-          isActorListMode && !searchActive && actorLoading && actorItems.isEmpty() ->
-            // 演员是固定三列的头像网格，骨架屏也用三列，落下时不位移
-            EmbySkeletonGrid(columns = 3, ratio = 3f / 4f)
-
-          isActorListMode && !searchActive && actorError != null && actorItems.isEmpty() ->
-            EmbyEmptyState(
-              message = actorError ?: "加载演员失败",
-              buttonText = "重试",
-              onAction = { scope.launch { loadActors() } },
-              modifier = Modifier.align(Alignment.Center),
-            )
-
-          isActorListMode && !searchActive && actorItems.isEmpty() -> EmbyEmptyState(
-            message = "该媒体库没有演员",
-            buttonText = "刷新",
-            onAction = { scope.launch { loadActors() } },
-            modifier = Modifier.align(Alignment.Center),
-          )
-
-          isActorListMode && !searchActive -> {
-            // 滚动条走统一外壳（全局开关 + 出现时机 + 外观，见 ui/utils/SideScrollbar.kt）
-            LazyGridSideScrollbar(state = gridState) {
-              LazyVerticalGrid(
-                state = gridState,
-                // 人物只有一张头像图，网格固定海报（一行三个），不跟媒体卡片样式切换
-                columns = GridCells.Fixed(3),
-              modifier = Modifier.fillMaxSize(),
-              contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-              items(actorItems, key = { it.Id ?: it.Name ?: "" }) { person ->
-                val s = server ?: return@items
-                EmbyMediaCard(
-                  server = s,
-                  title = person.Name.orEmpty(),
-                  subtitle = null,
-                  // 人物只有 Primary（头像），不跟着 cardStyle 跑去取 Backdrop
-                  imageUrl = viewModel.imageUrl(s, person, "Primary", 480),
-                  progress = null,
-                  // /Persons 端点带 EnableUserData 时会回传 IsFavorite（见 EmbyClient.getActors），
-                  // 已收藏的演员卡片右上角显示红心角标
-                  isFavorite = person.UserData?.IsFavorite == true,
-                  // 左下角角标 = 该演员在本库参与的作品数
-                  badgeText = person.ChildCount?.takeIf { it > 0 }?.let { "$it 部" },
-                  style = EmbyCardStyle.POSTER,
-                  fillWidth = true,
-                  onClick = {
-                    val pid = person.Id ?: return@EmbyMediaCard
-                    // 与详情页点演职员头像统一：都进 EmbyPersonScreen（右上角收藏红心、
-                    // 全库作品清单、三列海报卡）。原先这里进的是带 personId 预筛的媒体库页
-                    // —— 和详情页那条路由是两个页面，红心与卡片规格都对不上（用户反馈），
-                    // 现在收口到同一条路由。
-                    backStack.add(
-                      EmbyPersonScreen(
-                        personId = pid,
-                        personName = person.Name.orEmpty(),
-                        personImageTag = person.ImageTags["Primary"],
-                      ),
-                    )
-                  },
-                  // 长按弹出操作菜单（复用媒体条目那套）：演员只支持「收藏 / 取消收藏」，
-                  // 已看 / 编辑元数据 / 刮削 / 删除这些对 Person 没有意义（菜单内部按类型裁剪）
-                  onLongClick = if (person.Id != null) {
-                    { offset -> actionTarget = person; menuAnchor = offset }
-                  } else {
-                    null
-                  },
-                  modifier = Modifier.animateItem(),
-                )
-              }
-            }
-            }
-          }
-
-          // 刚点开搜索、还没输入：顶掉网格，用历史词占位
-          searchActive && searchQuery.isBlank() -> SearchHistoryPanel(
+          showSearchHistory -> SearchHistoryPanel(
             history = searchHistory,
             onPick = { keyword -> searchQuery = keyword },
             onRemove = { keyword ->
@@ -1890,7 +1817,9 @@ data class EmbyLibraryScreen(
             emptyHint = "输入关键词，搜索当前媒体库",
           )
 
-          isLoading && items.isEmpty() -> {
+          showActors && actorLoading && actorItems.isEmpty() -> EmbySkeletonGrid(columns = 3, ratio = 3f / 4f)
+
+          !showActors && isLoading && items.isEmpty() -> {
             // 骨架屏替代居中转圈：先把「待会儿会出现什么」按当前版式画出来，
             // 内容真正落下来时不会整屏跳变。
             if (isScanning) {
@@ -1924,162 +1853,175 @@ data class EmbyLibraryScreen(
             }
           }
 
-          error != null && items.isEmpty() -> EmbyEmptyState(
-            message = error ?: "加载失败",
-            buttonText = "重试",
-            onAction = { scope.launch { load(reset = true) } },
-            // 拉失败了 ⇒ Oops 指示牌（与下面的「这个目录是空的」区分开）
-            isError = true,
-            modifier = Modifier.align(Alignment.Center),
-          )
-
-          items.isEmpty() && !isLoading -> EmbyEmptyState(
-            message = when {
-              // 「内容原样」档的空库：这一层确实什么都没有（不是被口径滤空了），
-              // 措辞说清楚「空」，别让用户以为加载失败。
-              // 穿透模式要说明「含子目录」—— 否则用户会以为只看了一层
-              //（这种目录多半是「只装目录、没装媒体」，内容还得切「文件夹」逐层看）。
-              contentAsIs -> if (folderDiveRecursive) {
-                "这个目录连同子目录里都没有可播放的内容，切到「文件夹」可以逐层浏览"
-              } else {
-                "这个目录是空的"
+          else -> LazyGridSideScrollbar(state = gridState) {
+            LazyVerticalGrid(
+              state = gridState,
+              columns = when {
+                showActors -> GridCells.Fixed(3)
+                compact -> GridCells.Fixed(1)
+                cardStyle == EmbyCardStyle.POSTER -> GridCells.Fixed(gridColumns.coerceIn(2, 6))
+                else -> GridCells.Adaptive(minSize = cardStyle.width)
+              },
+              modifier = Modifier.fillMaxSize(),
+              contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp),
+            ) {
+              val stateError = if (showActors) actorError else error
+              val displayEmpty = if (showActors) actorItems.isEmpty() else displayItems.isEmpty()
+              if (displayEmpty) {
+                item(key = "library-state", span = { GridItemSpan(maxLineSpan) }) {
+                  val message = stateError ?: when {
+                    showActors -> "该媒体库没有演员"
+                    server == null -> "当前服务器不可用"
+                    contentAsIs && folderDiveRecursive ->
+                      "这个目录连同子目录里都没有可播放的内容，切到「文件夹」可以逐层浏览"
+                    contentAsIs -> "这个目录是空的"
+                    chineseSubsOnly -> "没有匹配「中文字幕」标记的媒体"
+                    else -> "没有找到媒体"
+                  }
+                  ClassicPullRefreshEmptyState(message = message, isError = stateError != null, showHint = !localSearch)
+                }
+              } else if (!localSearch) {
+                item(key = "library-refresh-hint", span = { GridItemSpan(maxLineSpan) }) {
+                  ClassicPullRefreshListHint()
+                }
               }
-              chineseSubsOnly -> "没有匹配「中文字幕」标记的媒体"
-              else -> "没有找到媒体"
-            },
-            buttonText = "刷新",
-            onAction = { scope.launch { load(reset = true) } },
-            modifier = Modifier.align(Alignment.Center),
-          )
+              when {
+                showActors -> {
+                  items(actorItems, key = { it.Id ?: it.Name ?: "" }) { person ->
+                    val s = server ?: return@items
+                    EmbyMediaCard(
+                      server = s,
+                      title = person.Name.orEmpty(),
+                      subtitle = null,
+                      // 人物只有 Primary（头像），不跟着 cardStyle 跑去取 Backdrop
+                      imageUrl = viewModel.imageUrl(s, person, "Primary", 480),
+                      progress = null,
+                      // /Persons 端点带 EnableUserData 时会回传 IsFavorite（见 EmbyClient.getActors），
+                      // 已收藏的演员卡片右上角显示红心角标
+                      isFavorite = person.UserData?.IsFavorite == true,
+                      // 左下角角标 = 该演员在本库参与的作品数
+                      badgeText = person.ChildCount?.takeIf { it > 0 }?.let { "$it 部" },
+                      style = EmbyCardStyle.POSTER,
+                      fillWidth = true,
+                      onClick = {
+                        val pid = person.Id ?: return@EmbyMediaCard
+                        // 与详情页点演职员头像统一：都进 EmbyPersonScreen（右上角收藏红心、
+                        // 全库作品清单、三列海报卡）。原先这里进的是带 personId 预筛的媒体库页
+                        // —— 和详情页那条路由是两个页面，红心与卡片规格都对不上（用户反馈），
+                        // 现在收口到同一条路由。
+                        backStack.add(
+                          EmbyPersonScreen(
+                            personId = pid,
+                            personName = person.Name.orEmpty(),
+                            personImageTag = person.ImageTags["Primary"],
+                          ),
+                        )
+                      },
+                      // 长按弹出操作菜单（复用媒体条目那套）：演员只支持「收藏 / 取消收藏」，
+                      // 已看 / 编辑元数据 / 刮削 / 删除这些对 Person 没有意义（菜单内部按类型裁剪）
+                      onLongClick = if (person.Id != null) {
+                        { offset -> actionTarget = person; menuAnchor = offset }
+                      } else {
+                        null
+                      },
+                      modifier = Modifier.animateItem(),
+                    )
+                  }
+                }
 
-          else -> {
-            when (viewMode) {
-              // ── 紧凑列表：一行一条（左侧小海报 + 片名 / 副标题 + 心形），信息密度最高 ──
-              // 滚动条走统一外壳（全局开关 + 出现时机 + 外观，见 ui/utils/SideScrollbar.kt）
-              EmbyLibraryViewMode.COMPACT -> LazyGridSideScrollbar(state = gridState) {
-                LazyVerticalGrid(
-                state = gridState,
-                // 复用网格容器、只留一列，而不是换成 LazyColumn：这样能共用同一个
-                // 下拉刷新所依赖的 gridState，不必再维护第二份滚动状态。
-                columns = GridCells.Fixed(1),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-              ) {
-                items(displayItems, key = { it.Id ?: it.Name ?: "" }) { item ->
-                  val s = server ?: return@items
-                  // 照片行：缩略图走照片端点，副标题换成相机 / 尺寸（年份对照片没意义）
-                  val isPhotoRow = item.Type == "Photo"
-                  EmbyCompactRow(
-                    server = s,
-                    title = viewModel.displayTitle(item),
-                    contentDescription = item.Name,
-                    subtitle = if (isPhotoRow) photoSubtitle(item) else itemSubtitle(item),
-                    imageUrl = if (isPhotoRow) {
-                      viewModel.photoImageUrl(s, item, 240)
-                    } else {
-                      viewModel.imageUrl(s, item, "Primary", 240)
-                    },
-                    progress = playbackProgress(item),
-                    isFavorite = item.UserData?.IsFavorite == true,
-                    // 文件夹类型图标：与网格卡共用 isFolderLike 判定
-                    isFolder = isFolderLike(item),
-                    onClick = {
-                      val photos = displayItems.filter { it.Type == "Photo" }
-                      openItem(
-                        item,
-                        backStack,
-                        s,
-                        context,
-                        photoQueue = photos,
-                        photoIndex = photos.indexOfFirst { it.Id == item.Id }.coerceAtLeast(0),
-                        photoParentId = libraryId,
-                        collectionType = collectionType,
-                        categoryName = category.name,
+                compact -> {
+                  items(displayItems, key = { it.Id ?: it.Name ?: "" }) { item ->
+                    val s = server ?: return@items
+                    // 照片行：缩略图走照片端点，副标题换成相机 / 尺寸（年份对照片没意义）
+                    val isPhotoRow = item.Type == "Photo"
+                    EmbyCompactRow(
+                      server = s,
+                      title = viewModel.displayTitle(item),
+                      contentDescription = item.Name,
+                      subtitle = if (isPhotoRow) photoSubtitle(item) else itemSubtitle(item),
+                      imageUrl = if (isPhotoRow) {
+                        viewModel.photoImageUrl(s, item, 240)
+                      } else {
+                        viewModel.imageUrl(s, item, "Primary", 240)
+                      },
+                      progress = playbackProgress(item),
+                      isFavorite = item.UserData?.IsFavorite == true,
+                      // 文件夹类型图标：与网格卡共用 isFolderLike 判定
+                      isFolder = isFolderLike(item),
+                      onClick = {
+                        val photos = displayItems.filter { it.Type == "Photo" }
+                        openItem(
+                          item,
+                          backStack,
+                          s,
+                          context,
+                          photoQueue = photos,
+                          photoIndex = photos.indexOfFirst { it.Id == item.Id }.coerceAtLeast(0),
+                          photoParentId = libraryId,
+                          collectionType = collectionType,
+                          categoryName = category.name,
+                        )
+                      },
+                      onLongClick = { offset ->
+                        actionTarget = item
+                        menuAnchor = offset
+                      },
+                      modifier = Modifier.animateItem(),
+                    )
+                  }
+                }
+
+                viewMode == EmbyLibraryViewMode.YEAR -> {
+                  // 年份时间轴：按年份分组，最新年份优先，年份标题随滚动吸顶。
+                  val grouped = displayItems
+                    .groupBy { it.ProductionYear ?: 0 }
+                    .toSortedMap(compareByDescending<Int> { it })
+                  grouped.forEach { (year, group) ->
+                    stickyHeader(key = "year_header_$year") {
+                      EmbyYearHeader(
+                        year = if (year > 0) "$year" else "年份未知",
+                        count = group.size,
+                        modifier = Modifier.background(MaterialTheme.colorScheme.surface),
                       )
-                    },
-                    onLongClick = { offset ->
-                      actionTarget = item
-                      menuAnchor = offset
-                    },
-                    modifier = Modifier.animateItem(),
-                  )
+                    }
+                    items(group, key = { it.Id ?: it.Name ?: "" }) { item ->
+                      val s = server ?: return@items
+                      EmbyLibraryMediaCell(
+                        item = item,
+                        server = s,
+                        viewModel = viewModel,
+                        cardStyle = cardStyle,
+                        onClick = {
+                          // 混合库照片档：队列取当前列表里的照片快照（点击时才算，不随重组白算）
+                          val photos = displayItems.filter { it.Type == "Photo" }
+                          openItem(
+                            item,
+                            backStack,
+                            s,
+                            context,
+                            photoQueue = photos,
+                            photoIndex = photos.indexOfFirst { it.Id == item.Id }.coerceAtLeast(0),
+                            photoParentId = libraryId,
+                            collectionType = collectionType,
+                            categoryName = category.name,
+                          )
+                        },
+                        onLongClick = { offset ->
+                          actionTarget = item
+                          menuAnchor = offset
+                        },
+                        titleMaxLines = titleLines,
+                        // 「剩余时长」角标只在「继续播放」分类里给（别的分类里是噪音）
+                        showRemaining = category == EmbyCategory.RESUMABLE,
+                        modifier = Modifier.animateItem(),
+                      )
+                    }
+                  }
                 }
-                }
-              }
 
-              // ── 网格 / 年份时间轴：都走同一个网格，时间轴只是多插了年份标题 ──
-              // 滚动条走统一外壳（全局开关 + 出现时机 + 外观，见 ui/utils/SideScrollbar.kt）
-              else -> LazyGridSideScrollbar(state = gridState) {
-                LazyVerticalGrid(
-                state = gridState,
-                // 海报按用户选的每行个数（2~6）；横版 / 横幅样式本身更宽，
-                // 仍按最小宽度自适应，避免被压得过小。
-                columns =
-                  if (cardStyle == EmbyCardStyle.POSTER) {
-                    GridCells.Fixed(gridColumns.coerceIn(2, 6))
-                  } else {
-                    GridCells.Adaptive(minSize = cardStyle.width)
-                  },
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-              ) {
-if (viewMode == EmbyLibraryViewMode.YEAR) {
-       // 年份时间轴：按播出年份分组，新年份在前；没有年份的归到「年份未知」。
-    // 标题用 stickyHeader —— 往下滚时它吸在网格顶部，
-  // 随时告诉你「现在看的是哪一年」。这一点对「时间轴」这个视图模式是本质的：
-       // 不吸顶的话它就和普通分组列表没区别了（清单 4.1）。
-       // ⚠️ stickyHeader 里**不能**再写 `span` —— stickyHeader 本身就是整行占满的，
-       // 给它 span 反而会报编译错。
-  val grouped = displayItems
-      .groupBy { it.ProductionYear ?: 0 }
-   // 显式给出泛型参数：`compareByDescending { it }` 的 lambda 参数类型
-           // 在这种链式上下文里推不出来，会报「缺少 operator 修饰符」
-   .toSortedMap(compareByDescending<Int> { it })
-   grouped.forEach { (year, group) ->
-  stickyHeader(key = "year_header_$year") {
-    EmbyYearHeader(
-   year = if (year > 0) "$year" else "年份未知",
-    count = group.size,
-    modifier = Modifier.background(MaterialTheme.colorScheme.surface),
-   )
-   }
-           items(group, key = { it.Id ?: it.Name ?: "" }) { item ->
-        val s = server ?: return@items
- EmbyLibraryMediaCell(
-        item = item,
-      server = s,
-      viewModel = viewModel,
-      cardStyle = cardStyle,
-   onClick = {
-            // 混合库照片档：队列取当前列表里的照片快照（点击时才算，不随重组白算）
-            val photos = displayItems.filter { it.Type == "Photo" }
-            openItem(
-              item,
-              backStack,
-              s,
-              context,
-              photoQueue = photos,
-              photoIndex = photos.indexOfFirst { it.Id == item.Id }.coerceAtLeast(0),
-              photoParentId = libraryId,
-              collectionType = collectionType,
-              categoryName = category.name,
-            )
-          },
-    onLongClick = { offset ->
-  actionTarget = item
-               menuAnchor = offset
-         },
-          titleMaxLines = titleLines,
-          // 「剩余时长」角标只在「继续播放」分类里给（别的分类里是噪音）
-          showRemaining = category == EmbyCategory.RESUMABLE,
-          modifier = Modifier.animateItem(),
-        )
-    }
-  }
-      } else {
+                else -> {
                   items(displayItems, key = { it.Id ?: it.Name ?: "" }) { item ->
                     val s = server ?: return@items
                     EmbyLibraryMediaCell(
@@ -2114,11 +2056,9 @@ if (viewMode == EmbyLibraryViewMode.YEAR) {
                   }
                 }
               }
-              }
             }
           }
         }
-
       }
     }
 

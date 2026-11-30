@@ -11,6 +11,7 @@ import app.marlboroadvance.mpvex.domain.emby.EmbyItem
 import app.marlboroadvance.mpvex.domain.emby.EmbyRepository
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,10 +80,10 @@ class SimilarRecommendationViewModel(
   }
 
   /** Seeded mixes use InstantMix; seedless home/discover keeps the existing server random sample. */
-  fun loadMix(server: EmbyServer, seed: EmbyItem?, limit: Int = MIX_LIMIT) {
+  fun loadMix(server: EmbyServer, seed: EmbyItem?, limit: Int = MIX_LIMIT): Job {
     val take = limit.coerceIn(1, MIX_LIMIT)
     _loading.value = true
-    viewModelScope.launch {
+    return viewModelScope.launch {
       try {
         val items = if (seed?.Id != null) {
           repository.getInstantMixItems(

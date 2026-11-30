@@ -316,7 +316,6 @@
   <string name="pref_audio_channels_reverse_stereo_desc">交换左右声道</string>
   <string name="not_set_system_fonts">未设置（使用系统字体）</string>
   <string name="fonts_loaded">已加载 %1$d 个字体</string>
-  <string name="reload_fonts">重新加载字体</string>
   <string name="clear_font_directory">清除字体目录</string>
   <string name="reset_to_default_font">恢复默认字体</string>
   <string name="set_as_default">设为默认</string>

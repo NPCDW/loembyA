@@ -12,10 +12,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.marlboroadvance.mpvex.R
+import app.marlboroadvance.mpvex.preferences.SubtitlesPreferences
+import app.marlboroadvance.mpvex.preferences.preference.deleteAndGet
+import app.marlboroadvance.mpvex.presentation.components.SliderItem
 import app.marlboroadvance.mpvex.ui.player.TrackNode
+import app.marlboroadvance.mpvex.ui.player.engine.PlayerLib
 import app.marlboroadvance.mpvex.ui.theme.spacing
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import org.koin.compose.koinInject
 
 sealed class SubtitleItem {
   data class Track(val node: TrackNode) : SubtitleItem()
@@ -76,6 +81,7 @@ fun SubtitlesSheet(
         },
       )
     },
+    beforeTracks = { SubtitleLayoutControls() },
     track = { item ->
       when (item) {
         is SubtitleItem.Track -> {
@@ -117,6 +123,49 @@ fun SubtitlesSheet(
     },
     modifier = modifier,
   )
+}
+
+@Composable
+private fun SubtitleLayoutControls() {
+  val preferences = koinInject<SubtitlesPreferences>()
+  val subScale by PlayerLib.propFloat["sub-scale"].collectAsState()
+  val subPos by PlayerLib.propInt["sub-pos"].collectAsState()
+  val scale = subScale ?: preferences.subScale.get()
+  val position = subPos ?: preferences.subPos.get()
+
+  Column {
+    SliderItem(
+      label = stringResource(R.string.player_sheets_sub_scale),
+      value = scale,
+      valueText = scale.toFixed(2).toString(),
+      onChange = {
+        preferences.subScale.set(it)
+        PlayerLib.setPropertyFloat("sub-scale", it)
+      },
+      max = 5f,
+      icon = { Icon(Icons.Default.FormatSize, null) },
+    )
+    SliderItem(
+      label = stringResource(R.string.player_sheets_sub_position),
+      value = position,
+      valueText = position.toString(),
+      onChange = {
+        preferences.subPos.set(it)
+        PlayerLib.setPropertyInt("sub-pos", it)
+      },
+      max = 150,
+      icon = { Icon(Icons.Default.AlignVerticalCenter, null) },
+    )
+    TextButton(
+      onClick = {
+        PlayerLib.setPropertyFloat("sub-scale", preferences.subScale.deleteAndGet())
+        PlayerLib.setPropertyInt("sub-pos", preferences.subPos.deleteAndGet())
+      },
+      modifier = Modifier.align(Alignment.End).padding(end = MaterialTheme.spacing.medium),
+    ) {
+      Text(stringResource(R.string.generic_reset))
+    }
+  }
 }
 
 @Composable

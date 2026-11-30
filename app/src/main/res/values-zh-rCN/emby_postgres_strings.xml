@@ -2,8 +2,6 @@
 <resources>
     <string name="emby_shared_loading">正在从 PostgreSQL 加载服务器…</string>
     <string name="emby_shared_load_failed">无法加载共享服务器配置。</string>
-    <string name="emby_shared_retry">重试</string>
-    <string name="emby_shared_refresh">刷新共享配置</string>
     <string name="emby_shared_empty">共享数据库中尚无 Emby 服务器</string>
     <string name="emby_shared_operation_failed">操作失败，请检查连接或账号后重试；尚未确认保存成功。</string>
     <string name="emby_shared_error_config">PostgreSQL 配置无效，请检查数据库设置。</string>

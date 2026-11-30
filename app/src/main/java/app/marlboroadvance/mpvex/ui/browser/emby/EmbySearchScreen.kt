@@ -70,6 +70,8 @@ import app.marlboroadvance.mpvex.domain.emby.EmbySearchStatus
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import app.marlboroadvance.mpvex.domain.emby.displayTitle
 import app.marlboroadvance.mpvex.domain.emby.primaryImageRef
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
 import app.marlboroadvance.mpvex.ui.browser.LocalNavigationBarHeight
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbyMediaCard
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbySearchFilterRow
@@ -156,14 +158,8 @@ fun EmbySearchScreen(aggregate: Boolean = false, onBack: (() -> Unit)? = null) {
   val filters: @Composable () -> Unit = {
     EmbySearchFilterRow(selected = state.filters, onSelectedChange = searchVM::setFilters)
   }
-  val notice: @Composable () -> Unit = {
-    SearchSourceNotice(state.sourceIssue) {
-      scope.launch {
-        try { serverRepo.refresh() } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { /* loadState retains the safe reason and cached snapshot. */ }
-      }
-    }
-  }
+  val refreshingSources = remember { mutableStateOf(false) }
+  val canRefreshSources = state.sourceIssue != null && state.sourceIssue != EmbySearchSourceIssue.LOADING
 
   Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
     Column(Modifier.fillMaxSize().imePadding()) {
@@ -176,38 +172,55 @@ fun EmbySearchScreen(aggregate: Boolean = false, onBack: (() -> Unit)? = null) {
           style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(8.dp))
         if (state.pending) CircularProgressIndicator(Modifier.padding(8.dp).size(20.dp), strokeWidth = 2.dp)
       }
-      if (aggregate) {
-        // Keep controls and searched groups in one vertical list.
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = bottomInset)) {
-          item(key = "query") { queryField() }
-          item(key = "filters") { filters() }
-          item(key = "source") { notice() }
-          if (state.query.isNotBlank()) items(state.groups, key = { it.key }) { group ->
-            SearchServerGroup(group, openServerItem) { searchVM.retryGroup(group.key) }
-          }
-        }
-      } else {
+      if (!aggregate) {
         queryField()
         filters()
-        val group = state.groups.firstOrNull()
-        val visible = group?.items.orEmpty()
-        LazyVerticalGrid(columns = GridCells.Adaptive(110.dp), modifier = Modifier.weight(1f).fillMaxWidth(),
-          contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = bottomInset), horizontalArrangement = Arrangement.spacedBy(12.dp),
-          verticalArrangement = Arrangement.spacedBy(16.dp)) {
-          item(span = { GridItemSpan(maxLineSpan) }, key = "source") { notice() }
-          if (state.query.isBlank()) {
-            item(span = { GridItemSpan(maxLineSpan) }, key = "history") {
-              SearchHistoryPanel(history = history, onPick = { searchVM.setQuery(it); submit() },
-                onRemove = { term -> currentServer?.let { server -> scope.launch { historyRepo.remove(server.id, term) } } },
-                onClearAll = { currentServer?.let { server -> scope.launch { historyRepo.clear(server.id) } } },
-                emptyHint = stringResource(R.string.emby_search_history_hint))
+      }
+      PullRefreshBox(
+        isRefreshing = refreshingSources,
+        onRefresh = {
+          try {
+            serverRepo.refresh()
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (_: Exception) {
+            // loadState retains the safe reason and cached snapshot.
+          }
+        },
+        modifier = Modifier.weight(1f).fillMaxWidth(),
+        enabled = canRefreshSources,
+      ) {
+        if (aggregate) {
+          // Keep controls and searched groups in one vertical list.
+          LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomInset)) {
+            item(key = "query") { queryField() }
+            item(key = "filters") { filters() }
+            item(key = "source") { SearchSourceNotice(state.sourceIssue) }
+            if (state.query.isNotBlank()) items(state.groups, key = { it.key }) { group ->
+              SearchServerGroup(group, openServerItem) { searchVM.retryGroup(group.key) }
             }
-          } else if (group != null) {
-            item(span = { GridItemSpan(maxLineSpan) }, key = "status") {
-              SearchGroupReason(group, visible.isEmpty()) { searchVM.retryGroup(group.key) }
-            }
-            items(visible, key = { "${it.Type}:${it.Id}" }) { item ->
-              SearchResultCard(group.server, item, true, openServerItem)
+          }
+        } else {
+          val group = state.groups.firstOrNull()
+          val visible = group?.items.orEmpty()
+          LazyVerticalGrid(columns = GridCells.Adaptive(110.dp), modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = bottomInset), horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "source") { SearchSourceNotice(state.sourceIssue) }
+            if (state.query.isBlank()) {
+              item(span = { GridItemSpan(maxLineSpan) }, key = "history") {
+                SearchHistoryPanel(history = history, onPick = { searchVM.setQuery(it); submit() },
+                  onRemove = { term -> currentServer?.let { server -> scope.launch { historyRepo.remove(server.id, term) } } },
+                  onClearAll = { currentServer?.let { server -> scope.launch { historyRepo.clear(server.id) } } },
+                  emptyHint = stringResource(R.string.emby_search_history_hint))
+              }
+            } else if (group != null) {
+              item(span = { GridItemSpan(maxLineSpan) }, key = "status") {
+                SearchGroupReason(group, visible.isEmpty()) { searchVM.retryGroup(group.key) }
+              }
+              items(visible, key = { "${it.Type}:${it.Id}" }) { item ->
+                SearchResultCard(group.server, item, true, openServerItem)
+              }
             }
           }
         }
@@ -307,7 +320,7 @@ private fun searchStatusText(group: EmbySearchGroup): String = when (group.statu
 }
 
 @Composable
-private fun SearchSourceNotice(issue: EmbySearchSourceIssue?, refresh: () -> Unit) {
+private fun SearchSourceNotice(issue: EmbySearchSourceIssue?) {
   if (issue == null) return
   Column(Modifier.fillMaxWidth().padding(16.dp)) {
     Text(stringResource(when (issue) {
@@ -316,8 +329,6 @@ private fun SearchSourceNotice(issue: EmbySearchSourceIssue?, refresh: () -> Uni
       EmbySearchSourceIssue.NO_ENABLED_SERVERS -> R.string.emby_search_no_enabled
       EmbySearchSourceIssue.NO_CURRENT_SERVER -> R.string.emby_search_no_current
     }), color = if (issue == EmbySearchSourceIssue.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-    if (issue != EmbySearchSourceIssue.LOADING) TextButton(onClick = refresh) {
-      Text(stringResource(R.string.emby_search_refresh_sources))
-    }
+    if (issue != EmbySearchSourceIssue.LOADING) PullRefreshHint(Modifier.padding(top = 4.dp))
   }
 }

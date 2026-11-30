@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pull_to_refresh_action">刷新</string>
+    <string name="pull_to_refresh_hint">下拉刷新</string>
+</resources>

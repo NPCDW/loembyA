@@ -326,7 +326,6 @@
   <string name="pref_audio_channels_reverse_stereo_desc">Swap left and right channels</string>
   <string name="not_set_system_fonts">Not set (using system fonts)</string>
   <string name="fonts_loaded">%1$d fonts loaded</string>
-  <string name="reload_fonts">Reload fonts</string>
   <string name="clear_font_directory">Clear font directory</string>
   <string name="reset_to_default_font">Reset to default font</string>
   <string name="set_as_default">Set as default</string>

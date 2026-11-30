@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -65,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import app.marlboroadvance.mpvex.R
+import app.marlboroadvance.mpvex.database.repository.EmbyServerLoadState
 import app.marlboroadvance.mpvex.domain.emby.EmbyItem
 import app.marlboroadvance.mpvex.domain.emby.EmbyTicks
 import app.marlboroadvance.mpvex.domain.emby.LibraryOrdering
@@ -83,6 +85,7 @@ import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbySkeletonHome
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbyWideCard
 import app.marlboroadvance.mpvex.ui.browser.emby.discover.SimilarRecommendationViewModel
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import kotlin.math.roundToInt
@@ -349,191 +352,181 @@ fun EmbyHomeScreen(
       },
     )
 
-    when {
-      // 加载尚未结束时不判定「没有服务器」，避免冷启动（服务器还在异步恢复）闪一下空状态
-      server == null && !isLoading && error == null -> EmbyEmptyState(
-        message = if ((serverConfigState as? app.marlboroadvance.mpvex.database.repository.EmbyServerLoadState.Ready)?.servers?.isNotEmpty() == true) {
-          stringResource(R.string.emby_shared_no_usable_server)
-        } else {
-          stringResource(R.string.emby_shared_empty)
-        },
-        buttonText = stringResource(R.string.cine_drawer_server_manage),
-        onAction = onManageServers,
-      )
-
-      error != null && libraries.isEmpty() -> EmbyEmptyState(
-        message = error ?: "加载失败",
-        buttonText = "重试",
-        onAction = { viewModel.refreshHome() },
-        // 连不上服务器 / 请求失败 ⇒ 给 Oops 指示牌（「这里坏了」而不是「这里没东西」）
-        isError = true,
-      )
-
-      isLoading && libraries.isEmpty() -> EmbySkeletonHome()
-
-      else -> {
-        PullRefreshBox(
-          isRefreshing = isRefreshing,
-          onRefresh = { viewModel.refreshHomeAndWait() },
+    PullRefreshBox(
+      isRefreshing = isRefreshing,
+      onRefresh = { viewModel.refreshHomeAndWait() },
+      modifier = Modifier.fillMaxSize(),
+      enabled = !isLoading,
+      listState = homeListState,
+    ) {
+      if (isLoading && libraries.isEmpty() && error == null) {
+        EmbySkeletonHome()
+      } else {
+        val currentServer = server
+        val readyServers = serverConfigState as? EmbyServerLoadState.Ready
+        LazyColumn(
+          state = homeListState,
           modifier = Modifier.fillMaxSize(),
-          listState = homeListState,
+          contentPadding = PaddingValues(bottom = LocalNavigationBarHeight.current + 16.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-          LazyColumn(
-            state = homeListState,
-            modifier = Modifier.fillMaxSize(),
-            // 底栏高度由 MainScreen 下发（首页是 tab 之一，一定在 Provide 内）；
-            // +16dp 与原 96dp 等值，底栏高度若变则自动跟随。
-            contentPadding = PaddingValues(bottom = LocalNavigationBarHeight.current + 16.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            // ⚠️ 用 visibleLibraries 而不是 libraries：被长按菜单隐藏掉的库
-            //   连「媒体库」这个区块标题一起收掉（全隐藏时整块消失是预期行为）。
-            // ⚠️ 聚合库不参与「隐藏」：它是本 App 本地的定义，没有服务端扫描之类的
-            //   副作用，也没有「隐藏一个库」的用户心智；要收起来去管理页删。
-            if (visibleLibraries.isNotEmpty()) {
-              item {
-                EmbySectionHeader(
-                  title = stringResource(R.string.emby_section_libraries),
-                  modifier = Modifier.padding(top = 10.dp),
-                )
-                LazyRow(
-                  contentPadding = PaddingValues(horizontal = 16.dp),
-                  horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                  items(visibleLibraries, key = { it.Id ?: it.Name ?: "" }) { library ->
-                    val libraryName = library.Name ?: "媒体库"
-                    EmbyLibraryCard(
-                      name = libraryName,
-                      itemCount = library.ChildCount,
-                      imageUrl = viewModel.imageUrl(server!!, library, "Primary", 300),
-                      icon = libraryIcon(library.CollectionType),
-                      // 置顶的在卡片右上角钉一枚小图钉，用户一眼能看出哪两个被钉住了
-                      pinned = library.Id != null && library.Id in pins,
-                      onClick = { onOpenLibrary(library) },
-                      // 长按 = 弹出操作框（扫描媒体库等）。扫描是作用在服务器上的异步任务、
-                      // 发出去撤不回来，所以不直接执行，先让用户确认
-                    )
-                  }
-                  // 聚合库卡片：与真实库并列，排在其后。
-                  // 图标用 Layers（与真实库的 PhotoLibrary / Tv 明显错开），
-                  // 角标写「N 库聚合」—— 用户明确要求「一眼能看出这是聚合库」。
-                }
-              }
+          when {
+            error != null && libraries.isEmpty() -> item {
+              ClassicPullRefreshEmptyState(message = error ?: "加载失败", isError = true)
             }
 
-            if (resumeItems.isNotEmpty()) {
-              item {
-                EmbySectionHeader(title = stringResource(R.string.emby_section_resume))
-                LazyRow(
-                  state = resumeRowState,
-                  contentPadding = PaddingValues(horizontal = 16.dp),
-                  horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                  items(resumeItems, key = { it.Id ?: it.Name ?: "" }) { item ->
-                    EmbyWideCard(
-                      title = viewModel.displayTitle(item),
-                      contentDescription = item.Name,
-                      subtitle = item.SeriesName ?: item.ProductionYear?.toString(),
-                      imageUrl = viewModel.imageUrl(server!!, item, "Backdrop", 640),
-                      fallbackImageUrl = viewModel.imageUrl(server!!, item, "Primary", 640),
-                      progress = playbackProgress(item),
-                      remainingText = remainingLabel(item),
-                      // 单击是进详情页而非直接播放，去掉居中的播放三角，避免误导
-                      showPlayButton = false,
-                      isFavorite = item.UserData?.IsFavorite == true,
-                      // 单击进入详情页，播放由详情页发起
-                      onClick = { onOpenDetail(item) },
-                      // 长按 → 从「继续观看」移除（清服务器播放位置 + 本机列表摘掉）
-                    )
-                  }
-                }
-              }
+            currentServer == null -> item {
+              ClassicPullRefreshEmptyState(
+                message = if (readyServers?.servers?.isNotEmpty() == true) {
+                  stringResource(R.string.emby_shared_no_usable_server)
+                } else {
+                  stringResource(R.string.emby_shared_empty)
+                },
+                buttonText = stringResource(R.string.cine_drawer_server_manage),
+                onAction = onManageServers,
+              )
             }
 
-            if (latestItems.isNotEmpty()) {
-              item {
-                EmbySectionHeader(title = stringResource(R.string.emby_section_latest))
-                LazyRow(
-                  contentPadding = PaddingValues(horizontal = 16.dp),
-                  horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                  items(latestItems, key = { it.Id ?: it.Name ?: "" }) { item ->
-                    EmbyPosterCard(
-                      title = viewModel.displayTitle(item),
-                      contentDescription = item.Name,
-                      subtitle = item.ProductionYear?.toString(),
-                      imageUrl = viewModel.imageUrl(server!!, item, "Primary", 480),
-                      // 单集等条目可能没有 Primary（海报），回退到 Thumb（剧照/缩略图）
-                      fallbackImageUrl = viewModel.imageUrl(server!!, item, "Thumb", 480),
-                      progress = playbackProgress(item),
-                      isFavorite = item.UserData?.IsFavorite == true,
-                      // 单击进入详情页，播放由详情页发起
-                      onClick = { onOpenDetail(item) },
-                    )
-                  }
-                }
-              }
+            visibleLibraries.isEmpty() && resumeItems.isEmpty() && latestItems.isEmpty() && mixItems.isEmpty() -> item {
+              ClassicPullRefreshEmptyState(message = "这个服务器上还没有可显示的媒体")
             }
 
-            // 「随便看看」：即混的一批，不占独立页也能有点击。
-            // 放在「最新加入」下面 —— 那块是「刚出的新片」，这块是「点开就有惊喜」，
-            // 语义不重复。整块只给一行横滑，点卡片进详情，点标题右侧按钮换一批。
-            if (mixItems.isNotEmpty()) {
-              item {
-                EmbySectionHeader(
-                  title = stringResource(R.string.emby_section_mix),
-                  action = {
-                    Row(
-                      verticalAlignment = Alignment.CenterVertically,
-                      horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                      SectionActionPill(onClick = {
-                        val current = server ?: return@SectionActionPill
-                        mixViewModel.loadMix(
-                          current, seed = null, limit = SimilarRecommendationViewModel.HOME_MIX_COUNT,
-                        )
-                      }) { Text(stringResource(R.string.emby_action_refresh_batch)) }
-                      SectionActionPill(onClick = onOpenDiscover) {
-                        Text(stringResource(R.string.emby_action_more))
-                      }
+            else -> {
+              item(key = "home-refresh-hint") { ClassicPullRefreshListHint() }
+              // ⚠️ 用 visibleLibraries 而不是 libraries：被长按菜单隐藏掉的库
+              //   连「媒体库」这个区块标题一起收掉（全隐藏时整块消失是预期行为）。
+              // ⚠️ 聚合库不参与「隐藏」：它是本 App 本地的定义，没有服务端扫描之类的
+              //   副作用，也没有「隐藏一个库」的用户心智；要收起来去管理页删。
+              if (visibleLibraries.isNotEmpty()) {
+                item {
+                  EmbySectionHeader(
+                    title = stringResource(R.string.emby_section_libraries),
+                    modifier = Modifier.padding(top = 10.dp),
+                  )
+                  LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                  ) {
+                    items(visibleLibraries, key = { it.Id ?: it.Name ?: "" }) { library ->
+                      val libraryName = library.Name ?: "媒体库"
+                      EmbyLibraryCard(
+                        name = libraryName,
+                        itemCount = library.ChildCount,
+                        imageUrl = viewModel.imageUrl(currentServer, library, "Primary", 300),
+                        icon = libraryIcon(library.CollectionType),
+                        // 置顶的在卡片右上角钉一枚小图钉，用户一眼能看出哪两个被钉住了
+                        pinned = library.Id != null && library.Id in pins,
+                        onClick = { onOpenLibrary(library) },
+                        // 长按 = 弹出操作框（扫描媒体库等）。扫描是作用在服务器上的异步任务、
+                        // 发出去撤不回来，所以不直接执行，先让用户确认
+                      )
                     }
-                  },
-                )
-                LazyRow(
-                  contentPadding = PaddingValues(horizontal = 16.dp),
-                  horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                  items(mixItems, key = { it.Id ?: it.hashCode().toString() }) { item ->
-                    EmbyPosterCard(
-                      title = viewModel.displayTitle(item),
-                      contentDescription = item.Name,
-                      subtitle = item.ProductionYear?.toString() ?: item.Type,
-                      imageUrl = viewModel.imageUrl(server!!, item, "Primary", 480),
-                      fallbackImageUrl = viewModel.imageUrl(server!!, item, "Thumb", 480),
-                      progress = playbackProgress(item),
-                      isFavorite = item.UserData?.IsFavorite == true,
-                      onClick = { onOpenDetail(item) },
-                    )
+                    // 聚合库卡片：与真实库并列，排在其后。
+                    // 图标用 Layers（与真实库的 PhotoLibrary / Tv 明显错开），
+                    // 角标写「N 库聚合」—— 用户明确要求「一眼能看出这是聚合库」。
+                  }
+                }
+              }
+
+              if (resumeItems.isNotEmpty()) {
+                item {
+                  EmbySectionHeader(title = stringResource(R.string.emby_section_resume))
+                  LazyRow(
+                    state = resumeRowState,
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                  ) {
+                    items(resumeItems, key = { it.Id ?: it.Name ?: "" }) { item ->
+                      EmbyWideCard(
+                        title = viewModel.displayTitle(item),
+                        contentDescription = item.Name,
+                        subtitle = item.SeriesName ?: item.ProductionYear?.toString(),
+                        imageUrl = viewModel.imageUrl(currentServer, item, "Backdrop", 640),
+                        fallbackImageUrl = viewModel.imageUrl(currentServer, item, "Primary", 640),
+                        progress = playbackProgress(item),
+                        remainingText = remainingLabel(item),
+                        // 单击是进详情页而非直接播放，去掉居中的播放三角，避免误导
+                        showPlayButton = false,
+                        isFavorite = item.UserData?.IsFavorite == true,
+                        // 单击进入详情页，播放由详情页发起
+                        onClick = { onOpenDetail(item) },
+                        // 长按 → 从「继续观看」移除（清服务器播放位置 + 本机列表摘掉）
+                      )
+                    }
+                  }
+                }
+              }
+
+              if (latestItems.isNotEmpty()) {
+                item {
+                  EmbySectionHeader(title = stringResource(R.string.emby_section_latest))
+                  LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                  ) {
+                    items(latestItems, key = { it.Id ?: it.Name ?: "" }) { item ->
+                      EmbyPosterCard(
+                        title = viewModel.displayTitle(item),
+                        contentDescription = item.Name,
+                        subtitle = item.ProductionYear?.toString(),
+                        imageUrl = viewModel.imageUrl(currentServer, item, "Primary", 480),
+                        // 单集等条目可能没有 Primary（海报），回退到 Thumb（剧照/缩略图）
+                        fallbackImageUrl = viewModel.imageUrl(currentServer, item, "Thumb", 480),
+                        progress = playbackProgress(item),
+                        isFavorite = item.UserData?.IsFavorite == true,
+                        // 单击进入详情页，播放由详情页发起
+                        onClick = { onOpenDetail(item) },
+                      )
+                    }
+                  }
+                }
+              }
+
+              // 「随便看看」：即混的一批，不占独立页也能有点击。
+              // 放在「最新加入」下面 —— 那块是「刚出的新片」，这块是「点开就有惊喜」，
+              // 语义不重复。整块只给一行横滑，点卡片进详情，点标题右侧按钮换一批。
+              if (mixItems.isNotEmpty()) {
+                item {
+                  EmbySectionHeader(
+                    title = stringResource(R.string.emby_section_mix),
+                    action = {
+                      Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                      ) {
+                        SectionActionPill(onClick = {
+                          val current = server ?: return@SectionActionPill
+                          mixViewModel.loadMix(
+                            current, seed = null, limit = SimilarRecommendationViewModel.HOME_MIX_COUNT,
+                          )
+                        }) { Text(stringResource(R.string.emby_action_refresh_batch)) }
+                        SectionActionPill(onClick = onOpenDiscover) {
+                          Text(stringResource(R.string.emby_action_more))
+                        }
+                      }
+                    },
+                  )
+                  LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                  ) {
+                    items(mixItems, key = { it.Id ?: it.hashCode().toString() }) { item ->
+                      EmbyPosterCard(
+                        title = viewModel.displayTitle(item),
+                        contentDescription = item.Name,
+                        subtitle = item.ProductionYear?.toString() ?: item.Type,
+                        imageUrl = viewModel.imageUrl(currentServer, item, "Primary", 480),
+                        fallbackImageUrl = viewModel.imageUrl(currentServer, item, "Thumb", 480),
+                        progress = playbackProgress(item),
+                        isFavorite = item.UserData?.IsFavorite == true,
+                        onClick = { onOpenDetail(item) },
+                      )
+                    }
                   }
                 }
               }
             }
-
-            // 聚合库也要算进「有内容」：本地建了聚合库、服务端真实库却为空时，
-            // 摆一句「还没有可显示的媒体」在聚合卡片下面很违和
-            if (libraries.isEmpty() &&
-              resumeItems.isEmpty() && latestItems.isEmpty() && !isLoading
-            ) {
-              item {
-                EmbyEmptyState(
-                  message = "这个服务器上还没有可显示的媒体",
-                  buttonText = "刷新",
-                  onAction = { viewModel.refreshHome() },
-                  modifier = Modifier.fillMaxWidth().padding(top = 64.dp),
-                )
-              }
-            }
-        }
+          }
         }
       }
     }
@@ -566,6 +559,41 @@ fun EmbyEmptyState(
   modifier: Modifier = Modifier,
   isError: Boolean = false,
 ) {
+  EmbyEmptyStateContent(message, modifier, isError) {
+    Button(onClick = onAction) { Text(buttonText) }
+  }
+}
+
+@Composable
+internal fun ClassicPullRefreshListHint() {
+  PullRefreshHint(Modifier.fillMaxWidth().wrapContentWidth().padding(vertical = 8.dp))
+}
+
+/** Full-page Classic states use the pull action; any button here is for a different action. */
+@Composable
+internal fun ClassicPullRefreshEmptyState(
+  message: String,
+  modifier: Modifier = Modifier,
+  isError: Boolean = false,
+  buttonText: String? = null,
+  onAction: (() -> Unit)? = null,
+  showHint: Boolean = true,
+) {
+  EmbyEmptyStateContent(message, modifier, isError) {
+    if (showHint) PullRefreshHint()
+    if (buttonText != null && onAction != null) {
+      Button(onClick = onAction) { Text(buttonText) }
+    }
+  }
+}
+
+@Composable
+private fun EmbyEmptyStateContent(
+  message: String,
+  modifier: Modifier,
+  isError: Boolean,
+  content: @Composable () -> Unit,
+) {
   Column(
     modifier = modifier
       .fillMaxWidth()
@@ -592,9 +620,7 @@ fun EmbyEmptyState(
       textAlign = TextAlign.Center,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    Button(onClick = onAction) {
-      Text(buttonText)
-    }
+    content()
   }
 }
 

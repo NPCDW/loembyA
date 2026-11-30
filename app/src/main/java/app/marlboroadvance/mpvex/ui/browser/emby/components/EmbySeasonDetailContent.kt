@@ -56,6 +56,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshStateContent
 import app.marlboroadvance.mpvex.domain.emby.EmbyItem
 import app.marlboroadvance.mpvex.domain.emby.EmbyItemPolicy
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
@@ -289,10 +292,10 @@ internal fun LegacySeasonLibraryContent(
   var parent by remember(libraryId, server) { mutableStateOf<EmbyItem?>(null) }
   var loading by remember(libraryId, server) { mutableStateOf(true) }
   var failed by remember(libraryId, server) { mutableStateOf(false) }
-  var retry by remember(libraryId, server) { mutableIntStateOf(0) }
+  val isRefreshing = remember(libraryId, server) { mutableStateOf(false) }
   val backStack = LocalBackStack.current
-  LaunchedEffect(libraryId, server, retry) {
-    if (server == null) return@LaunchedEffect
+  suspend fun loadParent() {
+    if (server == null) return
     loading = true
     failed = false
     try {
@@ -305,6 +308,7 @@ internal fun LegacySeasonLibraryContent(
       loading = false
     }
   }
+  LaunchedEffect(libraryId, server) { loadParent() }
   if (!loading && !failed && !parent?.Type.equals("Season", ignoreCase = true)) return false
   val current = parent
   if (current != null && server != null && !loading && !failed) {
@@ -313,14 +317,30 @@ internal fun LegacySeasonLibraryContent(
       onOpenEpisode = { episode -> episode.Id?.let { backStack.add(EmbyDetailScreen(it, episode.displayTitle())) } },
       modifier = modifier)
   } else {
-    Box(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface), contentAlignment = Alignment.Center) {
+    PullRefreshBox(
+      isRefreshing = isRefreshing,
+      onRefresh = { loadParent() },
+      enabled = failed && !loading,
+      modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface),
+    ) {
       if (failed) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-          Text("加载失败", color = MaterialTheme.colorScheme.error)
-          TextButton(onClick = { retry++ }) { Text("重试") }
+        PullRefreshStateContent {
+          Column(
+            modifier = Modifier.align(Alignment.Center),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text("加载失败", color = MaterialTheme.colorScheme.error)
+            PullRefreshHint()
+          }
         }
-      } else CircularProgressIndicator()
-      IconButton(onClick = { backStack.removeLastOrNull() }, modifier = Modifier.align(Alignment.TopStart).statusBarsPadding()) {
+      } else {
+        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+      }
+      IconButton(
+        onClick = { backStack.removeLastOrNull() },
+        modifier = Modifier.align(Alignment.TopStart).statusBarsPadding(),
+      ) {
         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
       }
     }

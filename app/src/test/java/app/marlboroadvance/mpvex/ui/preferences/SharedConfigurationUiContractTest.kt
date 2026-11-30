@@ -24,13 +24,17 @@ class SharedConfigurationUiContractTest {
     assertTrue(viewModel.contains("No SavedStateHandle"))
   }
 
-  @Test fun `screen is structurally read-only with only back refresh and expand actions`() {
+  @Test fun `screen is read-only with back navigation pull to refresh and expand actions`() {
     val screen = source("SharedConfigurationPreferencesScreen.kt")
     listOf("OutlinedTextField", "TextField(", "Switch(", "SwitchPreference", "Slider", "DropdownMenu", "onValueChange").forEach {
       assertFalse("editable control $it", screen.contains(it))
     }
     assertTrue(screen.contains("contentDescription = \"返回\""))
-    assertTrue(screen.contains("contentDescription = \"刷新\""))
+    assertTrue(screen.contains("PullRefreshBox("))
+    val refresh = screen.substringAfter("PullRefreshBox(").substringBefore("LazyColumn(")
+    assertTrue(refresh.contains("onRefresh ="))
+    assertTrue(refresh.contains("viewModel.refresh()"))
+    assertFalse(screen.contains("contentDescription = \"刷新\""))
     assertTrue(screen.contains("if (expanded) \"收起\" else \"展开\""))
     assertTrue(screen.contains("请在 loemby 桌面端修改"))
     assertTrue(screen.contains("只读"))

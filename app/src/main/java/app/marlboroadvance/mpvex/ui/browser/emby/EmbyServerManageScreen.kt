@@ -10,7 +10,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,6 +24,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import app.marlboroadvance.mpvex.R
 import app.marlboroadvance.mpvex.database.repository.EmbyServerLoadState
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshStateContent
 import app.marlboroadvance.mpvex.ui.browser.LocalNavigationBarHeight
 import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbyServerIcon
 import app.marlboroadvance.mpvex.ui.preferences.PreferencesScreen
@@ -74,9 +76,6 @@ internal fun EmbyServerSelectionScreen(
           }
         },
         actions = {
-          IconButton(onClick = viewModel::refreshServers, enabled = !refreshing) {
-            Icon(Icons.Default.Refresh, stringResource(R.string.emby_shared_refresh))
-          }
           IconButton(onClick = { if (onOpenSettings != null) onOpenSettings() else backStack.add(PreferencesScreen) }) {
             Icon(Icons.Default.Settings, stringResource(R.string.emby_servers_settings))
           }
@@ -84,30 +83,51 @@ internal fun EmbyServerSelectionScreen(
       )
     },
   ) { padding ->
-    if (state is EmbyServerLoadState.Loading || (state is EmbyServerLoadState.Failed && rows.isEmpty())) {
-      SharedServerLoadStatus(state, viewModel::refreshServers, Modifier.fillMaxSize().padding(padding).padding(bottom = bottomInset))
-    } else {
-      LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(padding),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomInset + 24.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        if (state is EmbyServerLoadState.Failed) item(key = "load-status") {
-          SharedServerLoadStatus(state, viewModel::refreshServers, Modifier.fillMaxWidth())
+    PullRefreshBox(
+      isRefreshing = refreshing,
+      onRefresh = viewModel::refreshServers,
+      modifier = Modifier.fillMaxSize().padding(padding),
+    ) {
+      if (state is EmbyServerLoadState.Loading || (state is EmbyServerLoadState.Failed && rows.isEmpty())) {
+        PullRefreshStateContent(Modifier.padding(bottom = bottomInset)) {
+          SharedServerLoadStatus(state, Modifier.align(Alignment.Center))
         }
-        errorResource?.let { resource -> item(key = "selection-error") {
-          Text(stringResource(resource), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-        } }
-        if (rows.isEmpty()) item(key = "empty") {
-          Text(stringResource(R.string.emby_servers_empty), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 32.dp))
-        }
-        items(rows, key = { it.key }) { row ->
-          ServerSelectionCard(row, onSelect = {
-            viewModel.selectServerSnapshot(row)?.let { selected ->
-              if (onServerSelected != null) onServerSelected() else openServerHome(selected)
+      } else {
+        LazyColumn(
+          modifier = Modifier.fillMaxSize(),
+          contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomInset + 24.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          if (state is EmbyServerLoadState.Failed) item(key = "load-status") {
+            SharedServerLoadStatus(state, Modifier.fillMaxWidth())
+          }
+          errorResource?.let { resource ->
+            item(key = "selection-error") {
+              Text(
+                stringResource(resource),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium,
+              )
             }
-          }, onShowInfo = { infoKey = row.key },
-            server = iconServers[Triple(row.sourceKey, row.remoteId, row.sourceRevision)])
+          }
+          if (rows.isEmpty()) item(key = "empty") {
+            Column(Modifier.padding(vertical = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Text(stringResource(R.string.emby_servers_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
+              PullRefreshHint()
+            }
+          }
+          items(rows, key = { it.key }) { row ->
+            ServerSelectionCard(
+              row = row,
+              onSelect = {
+                viewModel.selectServerSnapshot(row)?.let { selected ->
+                  if (onServerSelected != null) onServerSelected() else openServerHome(selected)
+                }
+              },
+              onShowInfo = { infoKey = row.key },
+              server = iconServers[Triple(row.sourceKey, row.remoteId, row.sourceRevision)],
+            )
+          }
         }
       }
     }
@@ -185,15 +205,30 @@ private fun ConnectionInfoField(label: Int, value: String) {
 }
 
 @Composable
-internal fun SharedServerLoadStatus(state: EmbyServerLoadState, onRetry: () -> Unit, modifier: Modifier = Modifier) {
-  Column(modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-    if (state is EmbyServerLoadState.Loading) {
-      CircularProgressIndicator()
-      Text(stringResource(R.string.emby_shared_loading), color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(top = 12.dp))
-    } else if (state is EmbyServerLoadState.Failed) {
-      Text(stringResource(R.string.emby_shared_load_failed), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
-      Text(stringResource(embyPostgresErrorResource(state.reason)), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
-      Button(onClick = onRetry) { Text(stringResource(R.string.emby_shared_retry)) }
+private fun SharedServerLoadStatus(state: EmbyServerLoadState, modifier: Modifier = Modifier) {
+  Column(
+    modifier = modifier.padding(24.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.Center,
+  ) {
+    when (state) {
+      EmbyServerLoadState.Loading -> {
+        Text(stringResource(R.string.emby_shared_loading), color = MaterialTheme.colorScheme.onSurface)
+      }
+      is EmbyServerLoadState.Failed -> {
+        Text(
+          stringResource(R.string.emby_shared_load_failed),
+          color = MaterialTheme.colorScheme.onSurface,
+          style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+          stringResource(embyPostgresErrorResource(state.reason)),
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.padding(vertical = 12.dp),
+        )
+        PullRefreshHint()
+      }
+      is EmbyServerLoadState.Ready -> Unit
     }
   }
 }

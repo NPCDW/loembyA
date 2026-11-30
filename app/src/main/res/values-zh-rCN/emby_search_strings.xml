@@ -28,5 +28,4 @@
     <string name="emby_search_reason_source">数据源配置已变化，请重新搜索。</string>
     <string name="emby_search_reason_unknown">搜索请求失败。</string>
     <string name="emby_search_retry">重新搜索</string>
-    <string name="emby_search_refresh_sources">刷新服务器</string>
 </resources>

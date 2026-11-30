@@ -41,6 +41,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,7 +60,10 @@ import app.marlboroadvance.mpvex.domain.emby.EmbyTicks
 import app.marlboroadvance.mpvex.domain.emby.displayTitle
 import app.marlboroadvance.mpvex.preferences.BrowserPreferences
 import app.marlboroadvance.mpvex.preferences.preference.collectAsState
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshGridBox
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshStateContent
 import app.marlboroadvance.mpvex.ui.browser.LocalNavigationBarHeight
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyDetailScreen
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyLibraryScreen
@@ -91,6 +95,7 @@ import app.marlboroadvance.mpvex.ui.cine.rememberCineWide
 import app.marlboroadvance.mpvex.ui.cine.toCineMedia
 import app.marlboroadvance.mpvex.ui.utils.LocalBackStack
 import app.marlboroadvance.mpvex.ui.utils.ScrollToTopOnOrderChange
+import app.marlboroadvance.mpvex.ui.utils.scrollToTop
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -121,7 +126,7 @@ fun CineLibraryScreen(
   val context = LocalContext.current
   val app = context.applicationContext as Application
   val viewModel: EmbyViewModel = viewModel(factory = EmbyViewModel.factory(app))
-  val server by viewModel.currentServer.collectAsState()
+  val server = viewModel.currentServer.collectAsState().value
   if (isSeasonLibraryEntry(includeItemTypes, folderDive) &&
     LegacySeasonLibraryContent(libraryId, server, viewModel, modifier)
   ) return
@@ -148,7 +153,6 @@ fun CineLibraryScreen(
 
   var showSortSheet by remember { mutableStateOf(false) }
   var listMode by remember(libraryId) { mutableStateOf(false) }
-  var reloadTicket by remember { mutableIntStateOf(0) }
   // 长按玻璃菜单：与首页共用同一份实现（状态放页面这层，Host 挂在页面末尾）
   val actionSheet = rememberCineActionSheetState()
 
@@ -158,17 +162,16 @@ fun CineLibraryScreen(
       "cine-library-v1:$libraryId:$categoryIndex:$sortBy:$sortOrder:$folderDive:${category.includeItemTypes}:${category.favoritesOnly}",
     )
   } ?: remember(libraryId) { PagedList<EmbyItem>(keyOf = { it.Id ?: it.Name ?: "" }) }
-  val isRefreshing = remember { mutableStateOf(false) }
+  val activePage by rememberUpdatedState(page)
+  val isRefreshing = remember(page) { mutableStateOf(false) }
+  // 刷新失败时保留旧快照，但不把整批重拉当成页脚的续页重试。
+  var fullRefreshFailed by remember(page) { mutableStateOf(false) }
 
   val gridState: LazyGridState = rememberLazyGridState()
   val listState = rememberLazyListState()
 
-  // 换库 / 换分类 / 换排序 / 刷新 = 整批替换，必须回顶：停在上一批的中段会让人以为
-  // 「排序没生效」，随机排序时更明显。统一走 ScrollToTopOnOrderChange
-  // （内部 requestScrollToItem，直接 scrollToItem 会被 LazyGrid 的 key 锚定抵掉，
-  //  规矩见 ui/utils/ScrollToTop.kt）。
   ScrollToTopOnOrderChange(
-    key = listOf<Any?>(libraryId, categoryIndex, sortBy, reloadTicket),
+    key = listOf<Any?>(libraryId, categoryIndex, sortBy),
     gridState = gridState,
     listState = listState,
   )
@@ -197,9 +200,18 @@ fun CineLibraryScreen(
     return PagedResult(result.items, result.totalCount, limit, consumedCount = result.consumedCount)
   }
 
-  LaunchedEffect(server?.id, libraryId, categoryIndex, sortBy, reloadTicket) {
+  suspend fun refreshPage(scrollToTopAfter: Boolean = false) {
+    if (page.loading || page.appending || page.refreshing) return
+    fullRefreshFailed = false
     page.refresh(::loadPage)
+    fullRefreshFailed = page.error != null
+    if (scrollToTopAfter && !fullRefreshFailed && page === activePage) {
+      gridState.scrollToTop()
+      listState.scrollToTop()
+    }
   }
+
+  LaunchedEffect(page) { refreshPage() }
 
   page.AutoLoadMore(
     source = if (listMode) listState.pagingSource() else gridState.pagingSource(),
@@ -261,122 +273,124 @@ fun CineLibraryScreen(
       )
     }
 
-    val errorText = page.error
-    when {
-      page.loading && page.items.isEmpty() -> CineGridSkeleton(
-        cardWidth = cardWidth,
-        columns = columns,
-        modifier = Modifier.fillMaxSize(),
-      )
-
-      errorText != null && page.items.isEmpty() -> CineStatePanel(
-        icon = Icons.Outlined.Search,
-        title = stringResource(R.string.cine_state_error_title),
-        description = errorText,
-        isError = true,
-        primaryLabel = stringResource(R.string.cine_state_error_action),
-        onPrimary = { reloadTicket++ },
-      )
-
-      !page.loading && page.items.isEmpty() -> CineStatePanel(
-        icon = Icons.Outlined.Search,
-        title = stringResource(R.string.cine_library_empty_title),
-        description = stringResource(R.string.cine_library_empty_desc),
-      )
-
-      else -> {
-        val header: @Composable () -> Unit = {
-          Column {
-            if (!folderDive && categories.size > 1) {
-              LazyRow(
-                contentPadding = PaddingValues(horizontal = space.screenH),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(top = 12.dp),
-              ) {
-                items(categories.size) { index ->
-                  CineFilterChip(
-                    text = stringResource(categories[index].labelRes),
-                    selected = index == categoryIndex,
-                    onClick = { categoryIndex = index },
-                  )
-                }
-              }
-            }
-            CineStatsRow(
-              countText = stringResource(
-                R.string.cine_library_count,
-                formatCount(page.total ?: page.items.size),
-                stringResource(sortLabelRes(sortBy)),
-              ),
-              sortText = stringResource(R.string.cine_sort_action),
-              onSortClick = { showSortSheet = true },
-            )
+    val showState = page.items.isEmpty()
+    val canRefresh = server != null && !page.loading && !page.appending && !page.refreshing
+    val stateContent: @Composable () -> Unit = {
+      if (page.loading) {
+        CineGridSkeleton(cardWidth = cardWidth, columns = columns, modifier = Modifier.fillMaxSize())
+      } else {
+        PullRefreshStateContent(Modifier.fillMaxSize()) {
+          val errorText = page.error
+          val isError = errorText != null
+          CineStatePanel(
+            icon = Icons.Outlined.Search,
+            title = stringResource(if (isError) R.string.cine_state_error_title else R.string.cine_library_empty_title),
+            description = errorText ?: stringResource(R.string.cine_library_empty_desc),
+            isError = isError,
+          )
+          if (server != null) {
+            PullRefreshHint(Modifier.align(Alignment.BottomCenter).padding(bottom = bottomInset))
           }
         }
-
-        if (listMode) {
-          Column(modifier = Modifier.fillMaxSize()) {
-            header()
-            LazyColumn(
-              state = listState,
-              modifier = Modifier
-                .fillMaxSize()
-                .cineHazeSource(LocalCineHaze.current)
-                .navigationBarsPadding(),
-              contentPadding = PaddingValues(bottom = bottomInset),
-            ) {
-              items(mediaUi.size, key = { mediaUi[it].id.ifBlank { "row-$it" } }) { index ->
-                val media = mediaUi[index]
-                CineMediaListRow(
-                  media = media,
-                  server = media.imageServer,
-                  onClick = { open(media) },
-                  onLongClick = { actionSheet.show(media) },
-                )
-              }
-              item {
-                EmbyPagingFooter(
-                  appending = page.appending,
-                  hasMore = page.hasMore,
-                  error = page.error,
-                  loadedCount = mediaUi.size,
-                  onRetry = { scope.launch { page.retry(::loadPage) } },
-                )
-              }
+      }
+    }
+    val header: @Composable () -> Unit = {
+      Column {
+        if (!folderDive && categories.size > 1) {
+          LazyRow(
+            contentPadding = PaddingValues(horizontal = space.screenH),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(top = 12.dp),
+          ) {
+            items(categories.size) { index ->
+              CineFilterChip(
+                text = stringResource(categories[index].labelRes),
+                selected = index == categoryIndex,
+                onClick = { categoryIndex = index },
+              )
             }
           }
+        }
+        CineStatsRow(
+          countText = stringResource(
+            R.string.cine_library_count,
+            formatCount(page.total ?: page.items.size),
+            stringResource(sortLabelRes(sortBy)),
+          ),
+          sortText = stringResource(R.string.cine_sort_action),
+          onSortClick = { showSortSheet = true },
+        )
+      }
+    }
+    val footer: @Composable () -> Unit = {
+      EmbyPagingFooter(
+        appending = page.appending,
+        hasMore = page.hasMore,
+        error = page.error,
+        loadedCount = mediaUi.size,
+        onRetry = if (fullRefreshFailed) null else ({ scope.launch { page.retry(::loadPage) } }),
+      )
+    }
+
+    if (listMode) {
+      if (!showState) header()
+      PullRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = { refreshPage(scrollToTopAfter = true) },
+        enabled = canRefresh,
+        listState = listState.takeUnless { showState },
+        modifier = Modifier.fillMaxSize(),
+      ) {
+        if (showState) {
+          stateContent()
         } else {
-          PullRefreshGridBox(
-            isRefreshing = isRefreshing,
-            // 已有快照时保留卡片静默刷新；冷进入才由 refresh 走首次加载骨架。
-            onRefresh = { page.refresh(::loadPage) },
-            gridState = gridState,
-            modifier = Modifier.fillMaxSize(),
+          LazyColumn(
+            state = listState,
+            modifier = Modifier
+              .fillMaxSize()
+              .cineHazeSource(LocalCineHaze.current)
+              .navigationBarsPadding(),
+            contentPadding = PaddingValues(bottom = bottomInset),
           ) {
-            CinePosterGrid(
-              items = mediaUi,
-              cardWidth = cardWidth,
-              columns = columns,
-              state = gridState,
-              contentPadding = PaddingValues(
-                start = space.screenH,
-                end = space.screenH,
-                bottom = bottomInset,
-              ),
-              onClick = { open(it) },
-              onLongClick = { actionSheet.show(it) },
-              header = header,
-              footer = {
-                EmbyPagingFooter(
-                  appending = page.appending,
-                  hasMore = page.hasMore,
-                  error = page.error,
-                  loadedCount = mediaUi.size,
-                  onRetry = { scope.launch { page.retry(::loadPage) } },
-                )
-              },
-            )
+            items(mediaUi.size, key = { mediaUi[it].id.ifBlank { "row-$it" } }) { index ->
+              val media = mediaUi[index]
+              CineMediaListRow(
+                media = media,
+                server = media.imageServer,
+                onClick = { open(media) },
+                onLongClick = { actionSheet.show(media) },
+              )
+            }
+            item { footer() }
           }
+        }
+      }
+    } else {
+      PullRefreshGridBox(
+        isRefreshing = isRefreshing,
+        onRefresh = { refreshPage(scrollToTopAfter = true) },
+        enabled = canRefresh,
+        gridState = gridState.takeUnless { showState },
+        modifier = Modifier.fillMaxSize(),
+      ) {
+        if (showState) {
+          stateContent()
+        } else {
+          CinePosterGrid(
+            items = mediaUi,
+            cardWidth = cardWidth,
+            columns = columns,
+            state = gridState,
+            contentPadding = PaddingValues(
+              start = space.screenH,
+              end = space.screenH,
+              bottom = bottomInset,
+            ),
+            onClick = { open(it) },
+            onLongClick = { actionSheet.show(it) },
+            header = header,
+            footer = footer,
+          )
         }
       }
     }

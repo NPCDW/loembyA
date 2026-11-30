@@ -19,7 +19,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +55,9 @@ import app.marlboroadvance.mpvex.R
 import app.marlboroadvance.mpvex.domain.emby.EmbyClient
 import app.marlboroadvance.mpvex.domain.emby.EmbyItem
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshGridBox
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshStateContent
 import app.marlboroadvance.mpvex.ui.browser.LocalNavigationBarHeight
 import app.marlboroadvance.mpvex.ui.browser.emby.AutoLoadMore
 import app.marlboroadvance.mpvex.ui.browser.emby.EmbyDetailScreen
@@ -75,6 +81,7 @@ import app.marlboroadvance.mpvex.ui.cine.rememberCinePlayController
 import app.marlboroadvance.mpvex.ui.cine.rememberCineWide
 import app.marlboroadvance.mpvex.ui.cine.toCineMedia
 import app.marlboroadvance.mpvex.ui.utils.LocalBackStack
+import app.marlboroadvance.mpvex.ui.utils.scrollToTop
 import kotlinx.coroutines.launch
 
 /**
@@ -94,7 +101,7 @@ fun CineFavoritesScreen(modifier: Modifier = Modifier, onBackToServers: (() -> U
   val context = LocalContext.current
   val app = context.applicationContext as Application
   val viewModel: EmbyViewModel = viewModel(factory = EmbyViewModel.factory(app))
-  val server by viewModel.currentServer.collectAsState()
+  val server = viewModel.currentServer.collectAsState().value
   CompositionLocalProvider(LocalEmbyImageServer provides server) {
   val backStack = LocalBackStack.current
 
@@ -107,12 +114,13 @@ fun CineFavoritesScreen(modifier: Modifier = Modifier, onBackToServers: (() -> U
 
   var tab by remember { mutableIntStateOf(0) }
   var mediaFilter by remember { mutableStateOf(FavoriteMediaFilter.ALL) }
-  var actors by remember { mutableStateOf<List<EmbyItem>>(emptyList()) }
-  var actorsLoading by remember { mutableStateOf(false) }
-  var reloadTicket by remember { mutableIntStateOf(0) }
+  var actors by remember(server) { mutableStateOf<List<EmbyItem>>(emptyList()) }
+  var actorsLoading by remember(server) { mutableStateOf(false) }
 
   val page = server?.let { rememberBrowsePage(it, "cine-favorites-v2:${mediaFilter.name}") }
     ?: remember { PagedList<EmbyItem>(keyOf = { it.Id ?: it.Name ?: "" }) }
+  // 只有续页失败可以从页脚重试；整批刷新失败仍用下拉。
+  var fullRefreshFailed by remember(page) { mutableStateOf(false) }
   val gridState = rememberLazyGridState()
 
   val queryFilter = mediaFilter
@@ -130,17 +138,26 @@ fun CineFavoritesScreen(modifier: Modifier = Modifier, onBackToServers: (() -> U
     )
   }
 
-  LaunchedEffect(server?.id, tab, mediaFilter, reloadTicket) {
-    if (tab == 0) page.reload(::loadPage)
+  suspend fun loadActors(forceRefresh: Boolean = false) {
+    val current = server ?: return
+    actorsLoading = true
+    try {
+      actors = viewModel.loadFavoritePersons(current, forceRefresh)
+    } finally {
+      actorsLoading = false
+    }
   }
 
-  // 演员 tab：换进来才拉（loadFavoritePersons 是全量拉一遍再过滤，开销不小）
-  LaunchedEffect(server?.id, tab) {
-    val current = server ?: return@LaunchedEffect
-    if (tab != 1) return@LaunchedEffect
-    actorsLoading = true
-    actors = runCatching { viewModel.loadFavoritePersons(current) }.getOrDefault(emptyList())
-    actorsLoading = false
+  LaunchedEffect(page, tab) {
+    if (tab == 0) {
+      fullRefreshFailed = false
+      page.reload(::loadPage)
+    }
+  }
+
+  // 进入演员标签时允许使用已有缓存；显式下拉时才强制绕过缓存。
+  LaunchedEffect(server, tab) {
+    if (tab == 1) loadActors()
   }
 
   page.AutoLoadMore(
@@ -195,73 +212,103 @@ fun CineFavoritesScreen(modifier: Modifier = Modifier, onBackToServers: (() -> U
       }
     }
 
-    if (tab == 0) {
-      val errorText = page.error
-      when {
-        page.loading && page.items.isEmpty() -> CollectionSkeleton(
-          cardWidth = cardWidth,
-          columns = columns,
-        )
-
-        errorText != null && page.items.isEmpty() -> CineStatePanel(
-          icon = Icons.Outlined.CloudOff,
-          title = stringResource(R.string.cine_state_error_title),
-          description = errorText,
-          isError = true,
-          primaryLabel = stringResource(R.string.cine_state_error_action),
-          onPrimary = { reloadTicket++ },
-        )
-
-        !page.loading && page.items.isEmpty() -> CineStatePanel(
-          icon = Icons.Outlined.BookmarkBorder,
-          title = stringResource(R.string.cine_favorites_empty_title),
-          description = stringResource(R.string.cine_favorites_empty_desc),
-        )
-
-        else -> CinePosterGrid(
-          items = mediaUi,
-          cardWidth = cardWidth,
-          columns = columns,
-          state = gridState,
-          contentPadding = PaddingValues(
-            start = space.screenH,
-            end = space.screenH,
-            top = 14.dp,
-            bottom = bottomInset,
-          ),
-          // 单击进详情，长按弹玻璃菜单（与首页 / 媒体库同一套）
-          onClick = { media ->
-            backStack.add(EmbyDetailScreen(itemId = media.id, title = media.title))
-          },
-          onLongClick = { media -> actionSheet.show(media) },
-          footer = {
-            EmbyPagingFooter(
-              appending = page.appending,
-              hasMore = page.hasMore,
-              error = page.error,
-              loadedCount = mediaUi.size,
-              onRetry = { scope.launch { page.retry(::loadPage) } },
-            )
-          },
-        )
+    val refreshingMedia = tab == 0
+    key(tab, if (refreshingMedia) page else server) {
+      val isRefreshing = remember { mutableStateOf(false) }
+      val activeGridState = if (refreshingMedia) gridState else rememberLazyGridState()
+      val canRefresh = server != null && if (refreshingMedia) {
+        !page.loading && !page.appending && !page.refreshing
+      } else {
+        !actorsLoading
       }
-    } else {
-      FavoritePeopleGrid(
-        server = server,
-        people = actors,
-        loading = actorsLoading,
-        onOpenPerson = { person ->
-          val personId = person.Id ?: return@FavoritePeopleGrid
-          backStack.add(
-            EmbyPersonScreen(
-              personId = personId,
-              personName = person.Name ?: "",
-              personImageTag = person.PrimaryImageTag,
-            ),
-          )
+      PullRefreshGridBox(
+        isRefreshing = isRefreshing,
+        onRefresh = {
+          if (refreshingMedia) {
+            if (!page.loading && !page.appending && !page.refreshing) {
+              fullRefreshFailed = false
+              page.refresh(::loadPage)
+              fullRefreshFailed = page.error != null
+              if (!fullRefreshFailed) gridState.scrollToTop()
+            }
+          } else if (!actorsLoading) {
+            loadActors(forceRefresh = true)
+          }
         },
+        enabled = canRefresh,
+        gridState = activeGridState.takeIf { if (refreshingMedia) page.items.isNotEmpty() else actors.isNotEmpty() },
         modifier = Modifier.fillMaxSize(),
-      )
+      ) {
+        if (refreshingMedia) {
+          val errorText = page.error
+          when {
+            page.loading && page.items.isEmpty() -> CollectionSkeleton(
+              cardWidth = cardWidth,
+              columns = columns,
+            )
+
+            page.items.isEmpty() -> PullRefreshStateContent(Modifier.fillMaxSize()) {
+              val isError = errorText != null
+              CineStatePanel(
+                icon = if (isError) Icons.Outlined.CloudOff else Icons.Outlined.BookmarkBorder,
+                title = stringResource(
+                  if (isError) R.string.cine_state_error_title else R.string.cine_favorites_empty_title,
+                ),
+                description = errorText ?: stringResource(R.string.cine_favorites_empty_desc),
+                isError = isError,
+              )
+              if (server != null) {
+                PullRefreshHint(Modifier.align(Alignment.BottomCenter).padding(bottom = bottomInset))
+              }
+            }
+
+            else -> CinePosterGrid(
+              items = mediaUi,
+              cardWidth = cardWidth,
+              columns = columns,
+              state = gridState,
+              contentPadding = PaddingValues(
+                start = space.screenH,
+                end = space.screenH,
+                top = 14.dp,
+                bottom = bottomInset,
+              ),
+              // 单击进详情，长按弹玻璃菜单（与首页 / 媒体库同一套）
+              onClick = { media ->
+                backStack.add(EmbyDetailScreen(itemId = media.id, title = media.title))
+              },
+              onLongClick = { media -> actionSheet.show(media) },
+              footer = {
+                EmbyPagingFooter(
+                  appending = page.appending,
+                  hasMore = page.hasMore,
+                  error = page.error,
+                  loadedCount = mediaUi.size,
+                  onRetry = if (fullRefreshFailed) null else ({ scope.launch { page.retry(::loadPage) } }),
+                )
+              },
+            )
+          }
+        } else {
+          FavoritePeopleGrid(
+            server = server,
+            people = actors,
+            loading = actorsLoading,
+            state = activeGridState,
+            onOpenPerson = { person ->
+              val personId = person.Id ?: return@FavoritePeopleGrid
+              backStack.add(
+                EmbyPersonScreen(
+                  personId = personId,
+                  personName = person.Name ?: "",
+                  personImageTag = person.PrimaryImageTag,
+                ),
+              )
+            },
+            modifier = Modifier.fillMaxSize(),
+          )
+        }
+      }
     }
   }
 
@@ -284,6 +331,7 @@ private fun FavoritePeopleGrid(
   server: EmbyServer?,
   people: List<EmbyItem>,
   loading: Boolean,
+  state: LazyGridState,
   onOpenPerson: (EmbyItem) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -300,16 +348,23 @@ private fun FavoritePeopleGrid(
   when {
     loading && people.isEmpty() -> CollectionSkeleton(cardWidth = cell, columns = columns, aspect = 1f)
 
-    people.isEmpty() -> CineStatePanel(
-      icon = Icons.Outlined.BookmarkBorder,
-      title = stringResource(R.string.cine_favorites_people_empty_title),
-      description = stringResource(R.string.cine_favorites_people_empty_desc),
-      modifier = modifier,
-    )
+    people.isEmpty() -> PullRefreshStateContent(modifier) {
+      CineStatePanel(
+        icon = Icons.Outlined.BookmarkBorder,
+        title = stringResource(R.string.cine_favorites_people_empty_title),
+        description = stringResource(R.string.cine_favorites_people_empty_desc),
+      )
+      if (server != null) {
+        PullRefreshHint(
+          modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = LocalNavigationBarHeight.current + 24.dp),
+        )
+      }
+    }
 
     else -> {
-      androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-        columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(columns),
+      LazyVerticalGrid(
+        columns = GridCells.Fixed(columns),
+        state = state,
         modifier = modifier,
         contentPadding = PaddingValues(
           start = space.screenH,

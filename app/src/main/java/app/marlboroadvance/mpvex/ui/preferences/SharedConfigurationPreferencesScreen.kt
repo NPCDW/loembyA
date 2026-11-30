@@ -2,14 +2,13 @@ package app.marlboroadvance.mpvex.ui.preferences
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,8 +17,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,17 +36,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import app.marlboroadvance.mpvex.R
 import app.marlboroadvance.mpvex.domain.postgres.PostgresFailure
 import app.marlboroadvance.mpvex.domain.postgres.SharedConfigurationItem
 import app.marlboroadvance.mpvex.domain.postgres.SharedConfigurationRepository
 import app.marlboroadvance.mpvex.domain.postgres.SharedConfigurationSection
 import app.marlboroadvance.mpvex.domain.postgres.SharedConfigurationServerSnapshot
 import app.marlboroadvance.mpvex.presentation.Screen
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
+import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshHint
 import app.marlboroadvance.mpvex.ui.utils.LocalBackStack
 import kotlinx.serialization.Serializable
 import org.koin.compose.koinInject
@@ -94,55 +91,53 @@ private fun SharedConfigurationPreferencesContent(viewModel: SharedConfiguration
             Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
           }
         },
-        actions = {
-          IconButton(onClick = viewModel::refresh, enabled = !state.loading) {
-            Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
-          }
-        },
       )
     },
   ) { padding ->
-    LazyColumn(
+    PullRefreshBox(
+      isRefreshing = state.loading,
+      onRefresh = { if (!viewModel.state.value.loading) viewModel.refresh() },
       modifier = Modifier.fillMaxSize().padding(padding),
-      contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp),
     ) {
-      item(key = "readonly-notice") {
-        ReadOnlyNotice(stale = state.stale)
-      }
-      state.error?.let { failure ->
-        item(key = "error") {
-          ErrorCard(
-            failure = failure,
-            hasSnapshot = state.snapshot != null,
-          )
+      LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 24.dp),
+      ) {
+        item(key = "readonly-notice") {
+          ReadOnlyNotice(stale = state.stale)
         }
-      }
-      val snapshot = state.snapshot
-      if (snapshot != null) {
-        snapshot.sections.forEachIndexed { index, section ->
-          item(key = "global-header-$index") { PreferenceSectionHeader(section.title) }
-          item(key = "global-section-$index") { ReadOnlySection(section) }
-        }
-        item(key = "servers-header") { PreferenceSectionHeader("Emby 服务器") }
-        if (snapshot.servers.isEmpty()) {
-          item(key = "servers-empty") {
-            PreferenceCard { ReadOnlyInformationRow("服务器", "没有共享服务器记录") }
-          }
-        } else {
-          items(snapshot.servers, key = { it.summary }) { server ->
-            val open = expanded[server.summary] == true
-            ServerCard(server, open, onToggle = { expanded[server.summary] = !open })
+        state.error?.let { failure ->
+          item(key = "error") {
+            ErrorCard(
+              failure = failure,
+              hasSnapshot = state.snapshot != null,
+            )
           }
         }
-      } else if (state.loading) {
-        item(key = "loading") {
-          Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
+        val snapshot = state.snapshot
+        if (snapshot != null) {
+          snapshot.sections.forEachIndexed { index, section ->
+            item(key = "global-header-$index") { PreferenceSectionHeader(section.title) }
+            item(key = "global-section-$index") { ReadOnlySection(section) }
           }
-        }
-      } else if (state.error == null) {
-        item(key = "empty") {
-          PreferenceCard { ReadOnlyInformationRow("共享配置", "尚未读取，点右上角刷新") }
+          item(key = "servers-header") { PreferenceSectionHeader("Emby 服务器") }
+          if (snapshot.servers.isEmpty()) {
+            item(key = "servers-empty") {
+              PreferenceCard { ReadOnlyInformationRow("服务器", "没有共享服务器记录") }
+            }
+          } else {
+            items(snapshot.servers, key = { it.summary }) { server ->
+              val open = expanded[server.summary] == true
+              ServerCard(server, open, onToggle = { expanded[server.summary] = !open })
+            }
+          }
+        } else if (!state.loading && state.error == null) {
+          item(key = "empty") {
+            PreferenceCard {
+              ReadOnlyInformationRow("共享配置", "尚未读取")
+              PullRefreshHint(Modifier.padding(horizontal = 16.dp))
+            }
+          }
         }
       }
     }
@@ -257,12 +252,16 @@ private fun InfoTag(text: String, modifier: Modifier = Modifier) {
 @Composable
 private fun ErrorCard(failure: PostgresFailure, hasSnapshot: Boolean) {
   PreferenceCard {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
       Text(
         if (hasSnapshot) "刷新失败，正在显示同一来源的旧快照" else failureMessage(failure),
         color = MaterialTheme.colorScheme.error,
         style = MaterialTheme.typography.bodyMedium,
       )
+      if (!hasSnapshot) PullRefreshHint()
     }
   }
 }
