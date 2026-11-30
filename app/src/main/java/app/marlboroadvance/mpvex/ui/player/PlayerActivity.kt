@@ -684,6 +684,7 @@ open class PlayerActivity :
                 registered.server.remoteId == server.remoteId &&
                 registered.server.sourceKey == server.sourceKey &&
                 registered.server.sourceRevision == server.sourceRevision &&
+                registered.server.routeRevision == server.routeRevision &&
                 registered.itemId == playlistItemIds.getOrNull(index),
             ) { "播放会话与条目绑定不一致" }
             candidateUrl

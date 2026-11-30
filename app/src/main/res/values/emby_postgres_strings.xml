@@ -32,7 +32,14 @@
     <string name="emby_servers_effective_url">Effective connection URL</string>
     <string name="emby_servers_none">None / unavailable</string>
     <string name="emby_servers_close">Close</string>
-    <string name="emby_servers_read_only">Read-only configuration. Make changes in the desktop client.</string>
+    <string name="emby_servers_local_routes">These choices apply only to this Android device.</string>
+    <string name="emby_servers_follow_shared">Follow shared configuration</string>
+    <string name="emby_servers_no_reverse_proxy">No reverse proxy</string>
+    <string name="emby_servers_choose_line">Android line</string>
+    <string name="emby_servers_choose_reverse_proxy">Android reverse proxy</string>
+    <string name="emby_servers_route_unnamed">Unnamed option</string>
+    <string name="emby_servers_apply_route">Apply</string>
+    <string name="emby_servers_route_failed">Unable to apply the selection. Refresh the server list and try again.</string>
     <string name="emby_servers_selection_failed">This server cannot be selected. Refresh the list and check its connection configuration on the desktop.</string>
     <string name="emby_servers_refresh_failed">Unable to refresh servers. Check PostgreSQL availability and retry.</string>
 </resources>

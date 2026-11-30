@@ -1,5 +1,6 @@
 package app.marlboroadvance.mpvex.domain.postgres
 
+import app.marlboroadvance.mpvex.domain.emby.EmbyReverseProxy
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import app.marlboroadvance.mpvex.domain.emby.EmbyServerLine
 import java.net.URI
@@ -7,6 +8,11 @@ import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.util.UUID
+
+internal data class PostgresEmbyServerList(
+  val servers: List<EmbyServer>,
+  val reverseProxies: Map<String, EmbyReverseProxy>,
+)
 
 /** Pure JVM SELECT-only mapping. Owns statements, not the read-only connection/rollback. */
 class PostgresEmbyStore(
@@ -34,7 +40,9 @@ class PostgresEmbyStore(
     }
   }
 
-  fun getAll(sourceKey: String): List<EmbyServer> {
+  fun getAll(sourceKey: String): List<EmbyServer> = readServerList(sourceKey).servers
+
+  internal fun readServerList(sourceKey: String): PostgresEmbyServerList {
     requireColumns()
     val proxies = reverseProxies()
     val lines = prepared("SELECT $lineProjection FROM emby_line ORDER BY create_time, id") { statement ->
@@ -42,7 +50,8 @@ class PostgresEmbyStore(
         buildList { while (rows.next()) add(rows.string("emby_server_id") to line(rows)) }
       }
     }.groupBy({ it.first }, { it.second })
-    return prepared("SELECT $serverProjection FROM emby_server ORDER BY order_by, create_time, id") { statement ->
+    val sql = "SELECT $serverProjection FROM emby_server ORDER BY order_by, create_time, id"
+    val servers = prepared(sql) { statement ->
       statement.executeQuery().use { rows ->
         buildList { while (rows.next()) {
           val server = server(rows, sourceKey)
@@ -50,6 +59,7 @@ class PostgresEmbyStore(
         } }
       }
     }
+    return PostgresEmbyServerList(servers, proxies)
   }
 
   fun getByRemoteId(remoteId: String, sourceKey: String): EmbyServer? {
@@ -67,19 +77,29 @@ class PostgresEmbyStore(
     return attach(found, lines, proxies)
   }
 
-  private data class ReverseProxy(val name: String, val url: String)
-
-  private fun reverseProxies(): Map<String, ReverseProxy> {
+  private fun reverseProxies(): Map<String, EmbyReverseProxy> {
     // Compatibility with older desktop schemas that have no reverse proxy feature at all.
     if ("reverse_proxy_id" !in serverColumns) return emptyMap()
-    return prepared("SELECT id, name, url FROM reverse_proxy_server") { statement ->
+    return prepared("SELECT id, name, url FROM reverse_proxy_server ORDER BY create_time, id") { statement ->
       statement.executeQuery().use { rows ->
-        buildMap { while (rows.next()) put(rows.string("id"), ReverseProxy(rows.string("name"), rows.string("url"))) }
+        buildMap {
+          while (rows.next()) {
+            val id = rows.string("id")
+            val proxy = EmbyReverseProxy(rows.string("name"), rows.string("url"))
+            if (id.isBlank() || id == "no" || put(id, proxy) != null) {
+              throw PostgresException(PostgresFailure.SCHEMA_INCOMPATIBLE)
+            }
+          }
+        }
       }
     }
   }
 
-  private fun attach(server: EmbyServer, lines: List<EmbyServerLine>, proxies: Map<String, ReverseProxy>): EmbyServer {
+  private fun attach(
+    server: EmbyServer,
+    lines: List<EmbyServerLine>,
+    proxies: Map<String, EmbyReverseProxy>,
+  ): EmbyServer {
     val proxy = proxies[server.reverseProxyId]
     // Desktop has already applied the selected line to emby_server. Never overwrite its URL or reverse route.
     return server.copy(lines = lines, reverseProxyName = proxy?.name.orEmpty(), reverseProxyUrl = proxy?.url.orEmpty())

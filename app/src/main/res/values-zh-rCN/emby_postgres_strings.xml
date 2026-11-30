@@ -32,7 +32,14 @@
     <string name="emby_servers_effective_url">有效连接地址</string>
     <string name="emby_servers_none">无 / 不可用</string>
     <string name="emby_servers_close">关闭</string>
-    <string name="emby_servers_read_only">仅查看共享配置，请在桌面端修改。</string>
+    <string name="emby_servers_local_routes">这些选择仅在此 Android 设备上生效。</string>
+    <string name="emby_servers_follow_shared">跟随共享配置</string>
+    <string name="emby_servers_no_reverse_proxy">不使用反代</string>
+    <string name="emby_servers_choose_line">Android 线路</string>
+    <string name="emby_servers_choose_reverse_proxy">Android 反向代理</string>
+    <string name="emby_servers_route_unnamed">未命名选项</string>
+    <string name="emby_servers_apply_route">应用</string>
+    <string name="emby_servers_route_failed">无法应用此选择，请刷新服务器列表后重试。</string>
     <string name="emby_servers_selection_failed">无法选择此服务器，请刷新列表并在桌面端检查连接配置。</string>
     <string name="emby_servers_refresh_failed">无法刷新服务器，请检查 PostgreSQL 可用性后重试。</string>
 </resources>

@@ -147,6 +147,7 @@ class LoopbackPlaybackServer internal constructor(
     }
     return try {
       task.await().let { result ->
+        current(result.spec.server)
         // A return-to-this-item may clear resume while the request is in flight.
         result.copy(spec = result.spec.copy(positionTicks = session.spec.positionTicks))
       }

@@ -1,6 +1,12 @@
 package app.marlboroadvance.mpvex.database.repository
 
+import app.marlboroadvance.mpvex.domain.emby.EmbyReverseProxy
+import app.marlboroadvance.mpvex.domain.emby.EmbyRouteOption
+import app.marlboroadvance.mpvex.domain.emby.EmbyRouteSelection
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
+import app.marlboroadvance.mpvex.domain.emby.option
+import app.marlboroadvance.mpvex.domain.emby.reconcileRoute
+import app.marlboroadvance.mpvex.domain.emby.withLocalRoute
 import app.marlboroadvance.mpvex.domain.postgres.EmbyServerIdentityMap
 import app.marlboroadvance.mpvex.domain.postgres.PostgresEmbyStore
 import app.marlboroadvance.mpvex.domain.postgres.PostgresException
@@ -29,23 +35,33 @@ import kotlinx.coroutines.sync.withLock
 
 sealed interface EmbyServerLoadState {
   data object Loading : EmbyServerLoadState
-  data class Ready(val servers: List<EmbyServer>) : EmbyServerLoadState
+  data class Ready(
+    val servers: List<EmbyServer>,
+    val reverseProxies: List<EmbyRouteOption> = emptyList(),
+  ) : EmbyServerLoadState
   data class Failed(val reason: PostgresFailure, val servers: List<EmbyServer>) : EmbyServerLoadState
 }
 
-/** PostgreSQL is the only source. A Room identity map holds no configuration or credentials. */
-class EmbyServerRepository(
+/** PostgreSQL owns the catalog. Only the effective Android selection is local. */
+class EmbyServerRepository internal constructor(
   private val executor: PostgresExecutor,
   private val identities: EmbyServerIdentityMap,
   private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+  private val routes: EmbyRoutePreferences = InMemoryEmbyRoutePreferences(),
 ) {
-  private data class Snapshot(val source: PostgresSourceToken, val servers: List<EmbyServer>)
+  private data class Snapshot(
+    val source: PostgresSourceToken,
+    val sharedServers: List<EmbyServer>,
+    val proxies: Map<String, EmbyReverseProxy>,
+    val servers: List<EmbyServer>,
+  )
   private val state = MutableStateFlow<EmbyServerLoadState>(EmbyServerLoadState.Loading)
   val loadState: StateFlow<EmbyServerLoadState> = state.asStateFlow()
   val sourceChanged: StateFlow<PostgresSourceState> get() = executor.sourceChanges
   private val refreshLock = Mutex()
   private val snapshotLock = Any()
   private var sourceGeneration = 0L
+  private var nextRouteRevision = 0L
   @Volatile private var snapshot: Snapshot? = null
   @Volatile private var started = false
   @Volatile private var foreground = false
@@ -94,23 +110,39 @@ class EmbyServerRepository(
     started = true
     ensurePolling()
     val generation = synchronized(snapshotLock) {
-      if (validSnapshot() == null) state.value = EmbyServerLoadState.Loading
+      if (validSnapshot() == null) {
+        // A delayed source observer must not discard the first refresh of the new source.
+        if (snapshot != null) sourceGeneration++
+        snapshot = null
+        state.value = EmbyServerLoadState.Loading
+      }
       sourceGeneration
     }
     var source: PostgresSourceToken? = null
     try {
       val remote = executor.read { session ->
         source = session.source
-        PostgresEmbyStore(session.connection, session::track).getAll(session.source.sourceKey)
+        PostgresEmbyStore(session.connection, session::track).readServerList(session.source.sourceKey)
       }
       val token = source ?: throw PostgresException(PostgresFailure.LOAD)
-      val servers = remote.map { server -> server.copy(id = identities.localId(token.sourceKey, server.remoteId), sourceRevision = token.revision) }
+      val servers = remote.servers.map { server ->
+        server.copy(id = identities.localId(token.sourceKey, server.remoteId), sourceRevision = token.revision)
+      }
       if (!executor.isCurrent(token)) throw PostgresException(PostgresFailure.SOURCE_CHANGED)
       synchronized(snapshotLock) {
-        // A read begun before a source change cannot publish into the new source.
+        // Only a successful current read can prove that a local choice no longer exists.
         if (sourceGeneration == generation && executor.isCurrent(token)) {
-          snapshot = Snapshot(token, servers)
-          state.value = EmbyServerLoadState.Ready(servers)
+          val saved = routes.read(token.sourceKey)
+          val reconciled = buildMap {
+            for (server in servers) {
+              val selection = saved[server.remoteId]?.let { server.reconcileRoute(it, remote.reverseProxies) }
+              if (selection != null && selection != EmbyRouteSelection()) put(server.remoteId, selection)
+            }
+          }
+          if (executor.isCurrent(token)) {
+            if (saved != reconciled) routes.save(token.sourceKey, reconciled)
+            publish(token, servers, remote.reverseProxies, reconciled)
+          }
         }
       }
     } catch (error: CancellationException) {
@@ -125,6 +157,63 @@ class EmbyServerRepository(
       }
     }
   }
+
+  /** Serialized with sync publication; callers must present the exact source and row they opened. */
+  internal fun selectRoute(server: EmbyServer, selection: EmbyRouteSelection): Boolean = synchronized(snapshotLock) {
+    if (state.value !is EmbyServerLoadState.Ready) return@synchronized false
+    val current = validSnapshot() ?: return@synchronized false
+    val shared = current.sharedServers.firstOrNull {
+      it.id == server.id && it.remoteId == server.remoteId &&
+        it.sourceKey == server.sourceKey && it.sourceRevision == server.sourceRevision
+    } ?: return@synchronized false
+    if (shared.disabled || shared.reconcileRoute(selection, current.proxies) != selection) return@synchronized false
+    val saved = routes.read(current.source.sourceKey)
+    val previous = saved[shared.remoteId] ?: EmbyRouteSelection()
+    if (selection.lineId != previous.lineId && selection.lineId != null &&
+      shared.lines.none { it.id == selection.lineId && it.option().available }) return@synchronized false
+    if (selection.reverseProxyId != previous.reverseProxyId && selection.reverseProxyId != null &&
+      selection.reverseProxyId != EmbyRouteSelection.NO_REVERSE_PROXY &&
+      current.proxies[selection.reverseProxyId]?.option(selection.reverseProxyId)?.available != true) {
+      return@synchronized false
+    }
+    if (!executor.isCurrent(current.source)) return@synchronized false
+    if (selection != previous) {
+      val updated = if (selection == EmbyRouteSelection()) {
+        saved - shared.remoteId
+      } else {
+        saved + (shared.remoteId to selection)
+      }
+      routes.save(current.source.sourceKey, updated)
+      publish(current.source, current.sharedServers, current.proxies, updated)
+    }
+    true
+  }
+
+  private fun publish(
+    source: PostgresSourceToken,
+    sharedServers: List<EmbyServer>,
+    proxies: Map<String, EmbyReverseProxy>,
+    selections: Map<String, EmbyRouteSelection>,
+  ) {
+    val previous = snapshot?.takeIf { it.source == source }?.servers.orEmpty().associateBy { it.remoteId }
+    val servers = sharedServers.map { shared ->
+      val server = shared.withLocalRoute(selections[shared.remoteId] ?: EmbyRouteSelection(), proxies)
+      val old = previous[server.remoteId]
+      val revision = if (old != null && old.route == server.route && old.connectionError == server.connectionError) {
+        old.routeRevision
+      } else {
+        ++nextRouteRevision
+      }
+      server.copy(routeRevision = revision)
+    }
+    snapshot = Snapshot(source, sharedServers, proxies, servers)
+    state.value = EmbyServerLoadState.Ready(servers, proxies.map { (id, proxy) -> proxy.option(id) })
+  }
+
+  internal fun isCurrentRoute(source: PostgresSourceToken, remoteId: String, revision: Long): Boolean =
+    validSnapshot()?.takeIf { it.source == source }?.servers?.any {
+      it.remoteId == remoteId && it.routeRevision == revision && it.connectionError == null
+    } == true
 
   /** Actual refresh for management entry/manual reload; failures are not masqueraded as an empty list. */
   suspend fun getAll(): List<EmbyServer> {

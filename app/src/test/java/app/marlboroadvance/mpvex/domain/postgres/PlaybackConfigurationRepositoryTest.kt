@@ -1,7 +1,10 @@
 package app.marlboroadvance.mpvex.domain.postgres
 
+import app.marlboroadvance.mpvex.domain.emby.EmbyRouteSelection
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
+import app.marlboroadvance.mpvex.domain.emby.EmbyServerLine
 import app.marlboroadvance.mpvex.domain.emby.ReverseProxyRoute
+import app.marlboroadvance.mpvex.domain.emby.withLocalRoute
 import java.lang.reflect.Proxy
 import java.sql.Connection
 import java.sql.PreparedStatement
@@ -224,6 +227,30 @@ class PlaybackConfigurationRepositoryTest {
     assertFailure(PostgresFailure.SOURCE_CHANGED) { f.repository.appNetworkConfiguration(app.source) }
   }
 
+  @Test fun `playback verifies shared binding and Android route revision independently`() = runBlocking {
+    val f = Fixture()
+    val server = f.server().copy(lines = listOf(EmbyServerLine("mobile", "Mobile", "https://mobile.test/prefix")))
+    var revision = 1L
+    val repository = PlaybackConfigurationRepository(f.executor, currentRoute = { source, uuid, route ->
+      source == f.storage.token && uuid == server.remoteId && route == revision
+    })
+    val android = server.withLocalRoute(EmbyRouteSelection("mobile", EmbyRouteSelection.NO_REVERSE_PROXY), emptyMap())
+      .copy(routeRevision = revision)
+    assertEquals("https://mobile.test/prefix", android.effectiveBaseUrl)
+    val snapshot = repository.snapshot(android)
+    assertTrue(repository.isCurrent(snapshot))
+    assertTrue(repository.validateCurrent(snapshot))
+    val wrongBinding = android.copy(sharedRoute = android.sharedRoute!!.copy(baseUrl = "https://old.test/emby"))
+    assertFailure(PostgresFailure.SOURCE_CHANGED) { repository.snapshot(wrongBinding) }
+    revision++
+    assertFailure(PostgresFailure.SOURCE_CHANGED) { repository.snapshot(android) }
+    assertFalse(repository.isCurrent(snapshot))
+    assertFalse(repository.validateCurrent(snapshot))
+    f.servers.single()["base_url"] = "https://new-shared.test/emby"
+    val refreshed = server.copy(configuredBaseUrl = "https://new-shared.test/emby", routeRevision = revision)
+    assertTrue(repository.isCurrent(repository.snapshot(refreshed)))
+  }
+
   @Test fun `refresh in flight preserves identity checks and async validation waits for fresh snapshot`() = runBlocking {
     val f = Fixture()
     val config = f.repository.snapshot(f.server())
@@ -368,7 +395,8 @@ private class Fixture {
       else -> null
     } }
   }
-  val repository = PlaybackConfigurationRepository(JdbcPostgresExecutor(storage, factory)) { now }
+  val executor = JdbcPostgresExecutor(storage, factory)
+  val repository = PlaybackConfigurationRepository(executor) { now }
 
   fun server() = EmbyServer(
     name = "Media", host = "fake.example", username = "viewer", password = "server-password",

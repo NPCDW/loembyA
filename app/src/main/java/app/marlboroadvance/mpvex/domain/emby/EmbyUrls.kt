@@ -67,6 +67,10 @@ private fun validHttpTarget(value: String): Boolean = value.length <= MAX_URL_LE
     uri.rawUserInfo == null && uri.port in -1..65535 && uri.port != 0
 }.getOrDefault(false)
 
+internal fun isValidEmbyRouteUrl(value: String): Boolean = validHttpTarget(value) && URI(value).let {
+  it.rawQuery == null && it.rawFragment == null && runCatching { EmbyEndpoint.fromUrl(value) }.isSuccess
+}
+
 /** Match normalized authorities too: OkHttp canonicalizes case/default ports between requests and responses. */
 internal fun reverseTarget(value: String, prefix: String): String? {
   if (value.startsWith(prefix)) return value.removePrefix(prefix)
@@ -139,7 +143,7 @@ fun EmbyServer.primaryEndpoint(): EmbyEndpoint {
   return EmbyEndpoint.fromUrl(effectiveBaseUrl)
 }
 
-/** Pure URL helpers. Only emby_server's already-applied base_url/reverse_proxy_id drive routing. */
+/** Pure URL helpers using the effective connection published by the server repository. */
 object EmbyEndpoints {
   fun apiBaseUrl(server: EmbyServer): String {
     server.requireSupportedConnection()

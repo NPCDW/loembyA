@@ -39,12 +39,21 @@ data class EmbyServer(
   val embyRemoteServerId: String = "",
   /** Optional desktop icon; only same-server HTTP URLs receive this row's identity headers. */
   val iconUrl: String = "",
+  val routeSelection: EmbyRouteSelection = EmbyRouteSelection(),
+  /** Shared applied route, retained separately when Android overrides it. */
+  val sharedRoute: EmbyServerRoute? = null,
+  /** Process-local revision of the effective connection, independent of the PostgreSQL source. */
+  val routeRevision: Long = 0,
 ) {
   val baseUrl: String
-    get() = configuredBaseUrl.ifEmpty {
-      val bracketed = if (':' in host && !host.startsWith("[")) "[$host]" else host
-      "${if (useHttps) "https" else "http"}://$bracketed:$port"
-    }.trimEnd('/')
+    get() = (routeSelection.lineId?.let { id -> lines.firstOrNull { it.id == id }?.baseUrl.orEmpty() }
+      ?: configuredBaseUrl.ifEmpty {
+        val bracketed = if (':' in host && !host.startsWith("[")) "[$host]" else host
+        "${if (useHttps) "https" else "http"}://$bracketed:$port"
+      }).trimEnd('/')
+
+  internal val route: EmbyServerRoute
+    get() = EmbyServerRoute(baseUrl, lineId, reverseProxyId, reverseProxyUrl)
 
   val hostUrl: String
     get() {
@@ -55,15 +64,19 @@ data class EmbyServer(
   val isLoggedIn: Boolean get() = apiToken.isNotEmpty() && userId.isNotEmpty()
   val authIdentity: EmbyAuthIdentity get() = EmbyAuthIdentity(client, device, deviceId, clientVersion, userAgent)
   val currentLineName: String get() = lines.firstOrNull { it.id == lineId }?.name.orEmpty()
-  /** The applied server row is authoritative; a selected line is never substituted locally. */
+  /** Without an Android override the applied server row remains authoritative. */
   val connectionError: String?
     get() = when {
       disabled -> "服务器已被禁用"
       lineId.isNotEmpty() && lineId != "no" && lines.none { it.id == lineId } -> "共享配置中的当前线路不存在，请在桌面端修正"
       reverseProxyId.isNotEmpty() && reverseProxyId != "no" && reverseProxyUrl.isBlank() -> "共享配置中的反向代理引用不存在或地址为空，请在桌面端修正"
       else -> runCatching {
+        require(routeSelection.lineId == null || isValidEmbyRouteUrl(baseUrl))
         embyApiBaseUrl(baseUrl)
-        if (reverseProxyId.isNotEmpty() && reverseProxyId != "no") normalizeReverseProxyUrl(reverseProxyUrl)
+        if (reverseProxyId.isNotEmpty() && reverseProxyId != "no") {
+          require(routeSelection.reverseProxyId == null || isValidEmbyRouteUrl(reverseProxyUrl.trim()))
+          normalizeReverseProxyUrl(reverseProxyUrl)
+        }
         null
       }.getOrElse { "共享配置中的服务器或反向代理地址无效，请在桌面端修正" }
     }

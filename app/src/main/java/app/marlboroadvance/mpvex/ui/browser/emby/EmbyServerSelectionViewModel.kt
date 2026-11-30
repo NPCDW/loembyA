@@ -9,9 +9,14 @@ import app.marlboroadvance.mpvex.R
 import app.marlboroadvance.mpvex.database.repository.EmbyServerLoadState
 import app.marlboroadvance.mpvex.database.repository.EmbyServerRepository
 import app.marlboroadvance.mpvex.domain.emby.EmbyRepository
+import app.marlboroadvance.mpvex.domain.emby.EmbyRouteOption
+import app.marlboroadvance.mpvex.domain.emby.EmbyRouteSelection
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
+import app.marlboroadvance.mpvex.domain.emby.option
 import java.net.URI
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -20,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.java.KoinJavaComponent.get
 
 /** No authentication, media requests, credentials in saved state, or shared configuration writes. */
@@ -28,8 +34,10 @@ internal class EmbyServerSelectionViewModel(
   private val refreshSnapshot: suspend () -> Unit,
   private val snapshotById: (Long) -> EmbyServer?,
   private val selectLatest: (EmbyServer) -> Unit,
+  private val saveLocalRoute: (EmbyServer, EmbyRouteSelection) -> Boolean = { _, _ -> false },
+  private val routeDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
-  // UI rows reflect shared configuration only, never the repository's active media session.
+  // Rows reflect the effective configuration, never the repository's active media session.
   val rows = loadState.map(::projectEmbyServerRows)
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), projectEmbyServerRows(loadState.value))
   private val _errorResource = MutableStateFlow<Int?>(null)
@@ -37,6 +45,31 @@ internal class EmbyServerSelectionViewModel(
   private val _refreshing = MutableStateFlow(false)
   val refreshing = _refreshing.asStateFlow()
   private var refreshJob: Job? = null
+  private val _savingRoute = MutableStateFlow(false)
+  val savingRoute = _savingRoute.asStateFlow()
+
+  fun applyRoute(row: EmbyServerRow, selection: EmbyRouteSelection) {
+    if (_savingRoute.value) return
+    _savingRoute.value = true
+    _errorResource.value = null
+    viewModelScope.launch {
+      try {
+        val saved = withContext(routeDispatcher) {
+          val latest = snapshotById(row.id)
+          loadState.value is EmbyServerLoadState.Ready && latest != null &&
+            latest.sourceKey == row.sourceKey && latest.remoteId == row.remoteId &&
+            latest.sourceRevision == row.sourceRevision && saveLocalRoute(latest, selection)
+        }
+        if (!saved) _errorResource.value = R.string.emby_servers_route_failed
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        _errorResource.value = R.string.emby_servers_route_failed
+      } finally {
+        _savingRoute.value = false
+      }
+    }
+  }
 
   fun refreshServers() {
     if (refreshJob?.isActive == true) return
@@ -87,8 +120,10 @@ internal class EmbyServerSelectionViewModel(
       initializer {
         val repository = get<EmbyRepository>(EmbyRepository::class.java)
         val servers = get<EmbyServerRepository>(EmbyServerRepository::class.java)
-        EmbyServerSelectionViewModel(repository.loadState,
-          repository::refreshServers, servers::snapshotById, repository::selectServerAsUser)
+        EmbyServerSelectionViewModel(
+          repository.loadState, repository::refreshServers, servers::snapshotById,
+          repository::selectServerAsUser, servers::selectRoute,
+        )
       }
     }
   }
@@ -109,8 +144,13 @@ internal data class EmbyServerRow(
   val reverseProxyName: String,
   val reverseProxyUrl: String,
   val effectiveBaseUrl: String,
+  val routeSelection: EmbyRouteSelection = EmbyRouteSelection(),
+  val lineOptions: List<EmbyRouteOption> = emptyList(),
+  val reverseProxyOptions: List<EmbyRouteOption> = emptyList(),
+  val usesNoReverseProxy: Boolean = false,
 ) {
   val key: String get() = "$sourceKey/$remoteId"
+  val ref: EmbyServerRef get() = EmbyServerRef(sourceKey, sourceRevision, remoteId)
   override fun toString(): String = "EmbyServerRow(id=$id, canSelect=$canSelect, configuration=[redacted])"
 }
 
@@ -128,7 +168,13 @@ internal fun projectEmbyServerRows(state: EmbyServerLoadState): List<EmbyServerR
     EmbyServerRow(server.id, server.sourceKey, server.sourceRevision, server.remoteId,
       server.name, server.iconUrl, server.disabled,
       state is EmbyServerLoadState.Ready && error == null && effective.isNotEmpty(), error,
-      server.currentLineName, server.reverseProxyName, safeEmbyDisplayUrl(server.reverseProxyUrl), effective)
+      server.currentLineName, server.reverseProxyName, safeEmbyDisplayUrl(server.reverseProxyUrl), effective,
+      routeSelection = server.routeSelection,
+      lineOptions = server.lines.filter { it.id.isNotBlank() && it.id != "no" }.map { it.option() },
+      reverseProxyOptions = (state as? EmbyServerLoadState.Ready)?.reverseProxies.orEmpty(),
+      usesNoReverseProxy = server.reverseProxyId.isEmpty() ||
+        server.reverseProxyId == EmbyRouteSelection.NO_REVERSE_PROXY,
+    )
   }
 }
 

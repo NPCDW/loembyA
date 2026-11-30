@@ -982,11 +982,17 @@ val DatabaseModule =
       app.marlboroadvance.mpvex.database.repository.EmbyServerRepository(
         executor = get(),
         identities = get<app.marlboroadvance.mpvex.database.dao.EmbyServerIdentityDao>(),
+        routes = app.marlboroadvance.mpvex.database.repository.AndroidEmbyRoutePreferences(androidContext()),
       )
     }
 
     // Source-bound read snapshot and explicitly typed automatic playback writes only.
-    single { app.marlboroadvance.mpvex.domain.postgres.PlaybackConfigurationRepository(get()) }
+    single {
+      val servers = get<app.marlboroadvance.mpvex.database.repository.EmbyServerRepository>()
+      app.marlboroadvance.mpvex.domain.postgres.PlaybackConfigurationRepository(
+        get(), currentRoute = servers::isCurrentRoute,
+      )
+    }
     single { app.marlboroadvance.mpvex.domain.postgres.PostgresAutomaticPlaybackWriter(get()) }
 
     // Emby 业务仓库（封装 API 调用）

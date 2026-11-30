@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -22,6 +23,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.marlboroadvance.mpvex.R
 import app.marlboroadvance.mpvex.database.repository.EmbyServerLoadState
+import app.marlboroadvance.mpvex.domain.emby.EmbyRouteOption
+import app.marlboroadvance.mpvex.domain.emby.EmbyRouteSelection
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshBox
 import app.marlboroadvance.mpvex.presentation.components.pullrefresh.PullRefreshStateContent
@@ -46,10 +49,14 @@ internal fun EmbyServerSelectionScreen(
   }.associateBy { Triple(it.sourceKey, it.remoteId, it.sourceRevision) }
   val errorResource by viewModel.errorResource.collectAsState()
   val refreshing by viewModel.refreshing.collectAsState()
+  val savingRoute by viewModel.savingRoute.collectAsState()
   val backStack = LocalBackStack.current
   val openServerHome = rememberServerHomeOpener()
-  var infoKey by remember { mutableStateOf<String?>(null) }
-  val infoRow = rows.firstOrNull { it.key == infoKey }
+  var infoRef by remember { mutableStateOf<EmbyServerRef?>(null) }
+  val infoRow = rows.firstOrNull { it.ref == infoRef }
+  LaunchedEffect(infoRow, state) {
+    if (infoRow == null && state is EmbyServerLoadState.Ready) infoRef = null
+  }
   val bottomInset = LocalNavigationBarHeight.current
   LaunchedEffect(viewModel) { viewModel.refreshServers() }
   Scaffold(
@@ -115,7 +122,7 @@ internal fun EmbyServerSelectionScreen(
                   if (onServerSelected != null) onServerSelected() else openServerHome(selected)
                 }
               },
-              onShowInfo = { infoKey = row.key },
+              onShowInfo = { infoRef = row.ref },
               server = iconServers[Triple(row.sourceKey, row.remoteId, row.sourceRevision)],
             )
           }
@@ -124,7 +131,14 @@ internal fun EmbyServerSelectionScreen(
     }
   }
   if (infoRow != null) {
-    ServerConnectionInfo(infoRow, onDismiss = { infoKey = null })
+    ServerConnectionInfo(
+      row = infoRow,
+      canEdit = state is EmbyServerLoadState.Ready && !infoRow.disabled,
+      saving = savingRoute,
+      saveFailed = errorResource == R.string.emby_servers_route_failed,
+      onApply = { viewModel.applyRoute(infoRow, it) },
+      onDismiss = { infoRef = null },
+    )
   }
 }
 
@@ -168,7 +182,16 @@ private fun ServerSelectionCard(
 }
 
 @Composable
-private fun ServerConnectionInfo(row: EmbyServerRow, onDismiss: () -> Unit) {
+private fun ServerConnectionInfo(
+  row: EmbyServerRow,
+  canEdit: Boolean,
+  saving: Boolean,
+  saveFailed: Boolean,
+  onApply: (EmbyRouteSelection) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var draft by remember(row.ref, row.routeSelection) { mutableStateOf(row.routeSelection) }
+  val hasChanges = canEdit && draft != row.routeSelection
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text(stringResource(R.string.emby_servers_connection_info)) },
@@ -176,14 +199,97 @@ private fun ServerConnectionInfo(row: EmbyServerRow, onDismiss: () -> Unit) {
       Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(row.name, style = MaterialTheme.typography.titleMedium)
         ConnectionInfoField(R.string.emby_servers_current_line, row.currentLineName)
-        ConnectionInfoField(R.string.emby_servers_reverse_proxy, row.reverseProxyName)
+        ConnectionInfoField(
+          R.string.emby_servers_reverse_proxy,
+          if (row.usesNoReverseProxy) stringResource(R.string.emby_servers_no_reverse_proxy) else row.reverseProxyName,
+        )
         ConnectionInfoField(R.string.emby_servers_reverse_url, row.reverseProxyUrl)
         ConnectionInfoField(R.string.emby_servers_effective_url, row.effectiveBaseUrl)
         row.connectionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Text(stringResource(R.string.emby_servers_read_only), style = MaterialTheme.typography.bodySmall)
+        if (canEdit) {
+          HorizontalDivider()
+          Text(stringResource(R.string.emby_servers_local_routes), style = MaterialTheme.typography.bodySmall)
+          RouteChoice(R.string.emby_servers_choose_line, draft.lineId, row.lineOptions, enabled = !saving) {
+            draft = draft.copy(lineId = it)
+          }
+          RouteChoice(
+            R.string.emby_servers_choose_reverse_proxy, draft.reverseProxyId, row.reverseProxyOptions,
+            enabled = !saving, allowDirect = true,
+          ) { draft = draft.copy(reverseProxyId = it) }
+          if (saveFailed) {
+            Text(stringResource(R.string.emby_servers_route_failed), color = MaterialTheme.colorScheme.error)
+          }
+        }
       }
     },
-    confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.emby_servers_close)) } },
+    dismissButton = if (hasChanges) {
+      { TextButton(onClick = onDismiss) { Text(stringResource(R.string.emby_servers_close)) } }
+    } else null,
+    confirmButton = {
+      if (hasChanges) {
+        TextButton(onClick = { onApply(draft) }, enabled = !saving) {
+          Text(stringResource(R.string.emby_servers_apply_route))
+        }
+      } else {
+        TextButton(onClick = onDismiss) { Text(stringResource(R.string.emby_servers_close)) }
+      }
+    },
+  )
+}
+
+@Composable
+private fun RouteChoice(
+  label: Int,
+  selection: String?,
+  options: List<EmbyRouteOption>,
+  enabled: Boolean,
+  allowDirect: Boolean = false,
+  onSelect: (String?) -> Unit,
+) {
+  var expanded by remember { mutableStateOf(false) }
+  val followShared = stringResource(R.string.emby_servers_follow_shared)
+  val noReverseProxy = stringResource(R.string.emby_servers_no_reverse_proxy)
+  val unnamed = stringResource(R.string.emby_servers_route_unnamed)
+  val selectedLabel = when (selection) {
+    null -> followShared
+    EmbyRouteSelection.NO_REVERSE_PROXY -> noReverseProxy
+    else -> options.firstOrNull { it.id == selection }?.name?.ifBlank { unnamed }
+      ?: stringResource(R.string.emby_servers_none)
+  }
+  Column {
+    Text(stringResource(label), style = MaterialTheme.typography.labelMedium)
+    Box {
+      OutlinedButton(onClick = { expanded = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+        Text(selectedLabel, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+      }
+      DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+        fun choose(id: String?) {
+          expanded = false
+          onSelect(id)
+        }
+        RouteChoiceItem(followShared, selection == null, enabled = true, onClick = { choose(null) })
+        if (allowDirect) {
+          val direct = EmbyRouteSelection.NO_REVERSE_PROXY
+          RouteChoiceItem(noReverseProxy, selection == direct, enabled = true, onClick = { choose(direct) })
+        }
+        options.forEach { option ->
+          RouteChoiceItem(option.name.ifBlank { unnamed }, selection == option.id, option.available) {
+            choose(option.id)
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun RouteChoiceItem(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+  DropdownMenuItem(
+    text = { Text(label) },
+    onClick = onClick,
+    enabled = enabled,
+    leadingIcon = { RadioButton(selected = selected, onClick = null, enabled = enabled) },
   )
 }
 

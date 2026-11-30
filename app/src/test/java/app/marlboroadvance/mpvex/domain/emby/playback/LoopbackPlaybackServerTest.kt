@@ -47,6 +47,7 @@ class LoopbackPlaybackServerTest {
     var playbackEncoding: String? = null
     val server: EmbyServer
     var config: PlaybackConfiguration
+    @Volatile var routeRevision = 0L
     val local: LoopbackPlaybackServer
     val origin: String get() = "http://127.0.0.1:${upstream.address.port}"
     init {
@@ -59,7 +60,10 @@ class LoopbackPlaybackServerTest {
         source = app.marlboroadvance.mpvex.domain.postgres.PostgresSourceToken("source", 1),
         serverUuid = "uuid",
       )
-      local = LoopbackPlaybackServer(directory, { it }, { it }, { config })
+      local = LoopbackPlaybackServer(directory, { it }, { server ->
+        check(server.routeRevision == routeRevision) { "Route has changed" }
+        server
+      }, { config })
       payload = """{"PlaySessionId":"session","MediaSources":[{"Id":"media","Name":"1080p","Container":"mkv","DirectStreamUrl":"/video","MediaStreams":[]}]}"""
       upstream.createContext("/emby/Items/item/PlaybackInfo") {
         calls.incrementAndGet(); playbackBody = it.requestBody.bufferedReader().readText()
@@ -111,6 +115,18 @@ class LoopbackPlaybackServerTest {
       f.local.clearResume(play); assertEquals(0L, f.local.resolvedForUrl(play).spec.positionTicks)
       f.local.release(play); assertTrue(f.local.isLocalPlayUrl(play))
       f.local.resolvedForUrl(play); assertEquals(2, f.calls.get())
+    }
+  }
+
+  @Test fun cachedPlaybackResolutionCannotRedirectAfterAndroidRouteChanges() = runBlocking {
+    Fixture().use { f ->
+      val play = f.local.register(PlaybackSpec(f.server, "item"))
+      val resolved = f.local.resolvedForUrl(play)
+      assertEquals(1, f.calls.get())
+      f.routeRevision++
+      get(play).use { assertEquals(503, it.code); assertNull(it.header("Location")) }
+      get(resolved.videoUrl).use { assertEquals(503, it.code) }
+      assertEquals(1, f.calls.get())
     }
   }
 

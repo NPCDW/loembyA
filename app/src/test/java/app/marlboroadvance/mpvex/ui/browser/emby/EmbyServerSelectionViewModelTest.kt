@@ -2,6 +2,7 @@ package app.marlboroadvance.mpvex.ui.browser.emby
 
 import app.marlboroadvance.mpvex.R
 import app.marlboroadvance.mpvex.database.repository.EmbyServerLoadState
+import app.marlboroadvance.mpvex.domain.emby.EmbyRouteSelection
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import app.marlboroadvance.mpvex.domain.postgres.PostgresFailure
 import kotlinx.coroutines.Dispatchers
@@ -163,6 +164,33 @@ class EmbyServerSelectionViewModelTest {
     val vm = vm()
     state.value = EmbyServerLoadState.Failed(PostgresFailure.CONNECTION, listOf(server))
     assertFalse(vm.selectServer(displayedRow()))
+    assertEquals(0, selections)
+  }
+
+  @Test fun localRouteSaveRechecksSourceAndReadinessWithoutNavigating() = runTest(dispatcher) {
+    val choice = EmbyRouteSelection(reverseProxyId = EmbyRouteSelection.NO_REVERSE_PROXY)
+    val saved = mutableListOf<EmbyRouteSelection>()
+    val vm = EmbyServerSelectionViewModel(
+      state, {}, { latest }, { selections++ },
+      saveLocalRoute = { _, selection -> saved.add(selection) }, routeDispatcher = dispatcher,
+    )
+    val row = displayedRow()
+    latest = server.copy(sourceRevision = 1)
+    vm.applyRoute(row, choice)
+    runCurrent()
+    assertTrue(saved.isEmpty())
+    assertEquals(R.string.emby_servers_route_failed, vm.errorResource.value)
+    latest = server
+    state.value = EmbyServerLoadState.Failed(PostgresFailure.CONNECTION, listOf(server))
+    vm.applyRoute(row, choice)
+    runCurrent()
+    assertTrue(saved.isEmpty())
+    state.value = EmbyServerLoadState.Ready(listOf(server))
+    vm.applyRoute(row, choice)
+    runCurrent()
+    assertEquals(listOf(choice), saved)
+    assertNull(vm.errorResource.value)
+    assertFalse(vm.savingRoute.value)
     assertEquals(0, selections)
   }
 

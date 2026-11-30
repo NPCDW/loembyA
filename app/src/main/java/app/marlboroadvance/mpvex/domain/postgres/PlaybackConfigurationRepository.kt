@@ -144,6 +144,7 @@ class PlaybackConfiguration internal constructor(
   val source: PostgresSourceToken,
   val serverUuid: String,
   private val serverBindingFingerprint: String = "",
+  internal val routeRevision: Long = 0,
 ) {
   internal val networkFingerprint: String = runtimeFingerprint(
     serverBindingFingerprint,
@@ -208,6 +209,7 @@ internal data class SharedConfigurationRawSnapshot(
 
 class PlaybackConfigurationRepository(
   private val executor: PostgresExecutor,
+  private val currentRoute: (PostgresSourceToken, String, Long) -> Boolean = { _, _, revision -> revision == 0L },
   private val nowNanos: () -> Long = System::nanoTime,
 ) {
   private data class Cached(val snapshot: SharedConfigurationRawSnapshot, val loadedAtNanos: Long)
@@ -218,7 +220,8 @@ class PlaybackConfigurationRepository(
   val sourceChanges get() = executor.sourceChanges
   suspend fun currentSource(): PostgresSourceToken = executor.currentSource()
   fun isCurrent(configuration: PlaybackConfiguration): Boolean {
-    if (!executor.isCurrent(configuration.source)) return false
+    if (!executor.isCurrent(configuration.source) ||
+      !currentRoute(configuration.source, configuration.serverUuid, configuration.routeRevision)) return false
     val cached = cache?.snapshot?.takeIf { it.source == configuration.source } ?: return false
     return cached.servers.any { it.id == configuration.serverUuid } &&
       parsePlaybackConfiguration(cached, configuration.serverUuid).networkFingerprint == configuration.networkFingerprint
@@ -233,7 +236,9 @@ class PlaybackConfigurationRepository(
   /** Refresh on the normal bounded TTL and reject an old route/credential snapshot before another request. */
   suspend fun validateCurrent(configuration: PlaybackConfiguration): Boolean {
     val raw = rawSnapshot(configuration.source)
-    return executor.isCurrent(configuration.source) && raw.servers.any { it.id == configuration.serverUuid } &&
+    return executor.isCurrent(configuration.source) &&
+      currentRoute(configuration.source, configuration.serverUuid, configuration.routeRevision) &&
+      raw.servers.any { it.id == configuration.serverUuid } &&
       parsePlaybackConfiguration(raw, configuration.serverUuid).networkFingerprint == configuration.networkFingerprint
   }
 
@@ -250,15 +255,21 @@ class PlaybackConfigurationRepository(
 
   suspend fun snapshot(server: EmbyServer): PlaybackConfiguration {
     val expected = PostgresSourceToken(server.sourceKey, server.sourceRevision)
-    if (server.remoteId.isBlank() || expected.sourceKey.isBlank() || !executor.isCurrent(expected)) {
+    fun isCurrent() = executor.isCurrent(expected) && currentRoute(expected, server.remoteId, server.routeRevision)
+    if (server.remoteId.isBlank() || expected.sourceKey.isBlank() || !isCurrent()) {
       throw PostgresException(PostgresFailure.SOURCE_CHANGED)
     }
-    val raw = rawSnapshot(expected)
-    val row = raw.servers.singleOrNull { it.id == server.remoteId }
-      ?: throw PostgresException(PostgresFailure.NOT_FOUND)
-    verifyServerBinding(server, row, raw)
-    val result = parsePlaybackConfiguration(raw, row.id)
-    if (!executor.isCurrent(expected)) throw PostgresException(PostgresFailure.SOURCE_CHANGED)
+    var raw = rawSnapshot(expected)
+    var row = raw.servers.singleOrNull { it.id == server.remoteId }
+    // The server list can already have a newer shared row than this independent runtime cache.
+    if (server.routeRevision != 0L && (row == null || !matchesServerBinding(server, row, raw)) && isCurrent()) {
+      raw = rawSnapshot(expected, forceRefresh = true)
+      row = raw.servers.singleOrNull { it.id == server.remoteId }
+    }
+    if (row == null) throw PostgresException(PostgresFailure.NOT_FOUND)
+    if (!matchesServerBinding(server, row, raw)) throw PostgresException(PostgresFailure.SOURCE_CHANGED)
+    val result = parsePlaybackConfiguration(raw, row.id, server.routeRevision)
+    if (!isCurrent()) throw PostgresException(PostgresFailure.SOURCE_CHANGED)
     return result
   }
 
@@ -377,16 +388,19 @@ class PlaybackConfigurationRepository(
     result.also { cache = Cached(it, nowNanos()) }
   }
 
-  private fun verifyServerBinding(server: EmbyServer, row: SharedServerRaw, raw: SharedConfigurationRawSnapshot) {
-    val matches = server.remoteId == row.id && server.baseUrl == row.baseUrl.trimEnd('/') &&
+  private fun matchesServerBinding(
+    server: EmbyServer,
+    row: SharedServerRaw,
+    raw: SharedConfigurationRawSnapshot,
+  ): Boolean {
+    val shared = server.sharedRoute ?: server.route
+    val matches = server.remoteId == row.id && shared.baseUrl == row.baseUrl.trimEnd('/') &&
       server.username == row.username && server.password == row.password &&
       server.client == row.client && server.device == row.device && server.deviceId == row.deviceId &&
       server.clientVersion == row.clientVersion && server.userAgent == row.userAgent &&
-      server.reverseProxyId == row.reverseProxyId
+      shared.reverseProxyId == row.reverseProxyId
     val reverse = raw.reverseProxies[row.reverseProxyId]?.url.orEmpty()
-    val reverseMatches = row.reverseProxyId.isEmpty() || row.reverseProxyId == "no" ||
-      server.reverseProxyUrl == reverse
-    if (!matches || !reverseMatches) throw PostgresException(PostgresFailure.SOURCE_CHANGED)
+    return matches && (row.reverseProxyId.isEmpty() || row.reverseProxyId == "no" || shared.reverseProxyUrl == reverse)
   }
 
   private fun ResultSet.string(column: String): String = getString(column).orEmpty()
@@ -413,6 +427,7 @@ private fun parseAppNetworkConfiguration(raw: SharedConfigurationRawSnapshot): A
 private fun parsePlaybackConfiguration(
   raw: SharedConfigurationRawSnapshot,
   serverUuid: String,
+  routeRevision: Long = 0,
 ): PlaybackConfiguration {
   val values = raw.values
   val source = raw.source
@@ -459,6 +474,7 @@ private fun parsePlaybackConfiguration(
     ),
     source = source,
     serverUuid = serverUuid,
+    routeRevision = routeRevision,
     serverBindingFingerprint = raw.servers.singleOrNull { it.id == serverUuid }?.let { row ->
       runtimeFingerprint(
         row.baseUrl, row.username, row.password, row.client, row.device, row.deviceId, row.clientVersion,

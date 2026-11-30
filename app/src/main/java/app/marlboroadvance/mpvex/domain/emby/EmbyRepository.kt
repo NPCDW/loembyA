@@ -41,10 +41,10 @@ class EmbyRepository(
   private data class Session(val userId: String, val token: String, val lastConnected: Long)
   private val sessions = mutableMapOf<String, Session>()
 
-  /** Includes source generation, UUID, credentials and the full shared HTTP/device identity. */
+  /** Includes source and route revisions, credentials and the full shared HTTP/device identity. */
   private fun sessionKey(server: EmbyServer): String {
     val fields = listOf(server.sourceKey, server.sourceRevision.toString(), server.remoteId,
-      server.username, server.password, server.client, server.device, server.deviceId,
+      server.routeRevision.toString(), server.username, server.password, server.client, server.device, server.deviceId,
       server.clientVersion, server.userAgent, server.baseUrl, server.reverseProxyId, server.reverseProxyUrl)
     val digest = MessageDigest.getInstance("SHA-256")
     fields.forEach { value ->

@@ -2,6 +2,8 @@ package app.marlboroadvance.mpvex.domain.postgres
 
 import app.marlboroadvance.mpvex.database.repository.EmbyServerLoadState
 import app.marlboroadvance.mpvex.database.repository.EmbyServerRepository
+import app.marlboroadvance.mpvex.database.repository.InMemoryEmbyRoutePreferences
+import app.marlboroadvance.mpvex.domain.emby.EmbyRouteSelection
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import java.lang.reflect.Proxy
 import java.sql.Connection
@@ -216,6 +218,95 @@ class PostgresEmbyBackendTest {
     val missingReverse = PostgresEmbyStore(fixture.connection).getAll("source").single()
     assertTrue(missingReverse.connectionError!!.contains("反向代理引用不存在"))
     assertEquals(fixture.row["base_url"], missingReverse.baseUrl)
+  }
+
+  @Test fun `android choices refresh by ID and fall back separately without shared writes`() = runBlocking {
+    val fixture = Fixture()
+    fixture.row["reverse_proxy_id"] = "shared"
+    val line = mapOf(
+      "id" to "local", "name" to "Mobile line", "base_url" to "https://mobile.test/emby",
+      "emby_server_id" to fixture.row["id"], "reverse_proxy_id" to "no",
+    )
+    val sharedProxy = mapOf("id" to "shared", "name" to "Shared", "url" to "https://shared-relay.test/r")
+    val localProxy = mapOf("id" to "local-proxy", "name" to "Mobile proxy", "url" to "https://mobile-relay.test/r")
+    fixture.lines = listOf(line, line + ("id" to "other") + ("emby_server_id" to UUID.randomUUID().toString()))
+    fixture.proxies = listOf(sharedProxy, localProxy)
+    val storage = Storage(config)
+    val executor = JdbcPostgresExecutor(storage, PostgresConnectionFactory { _, _ -> fixture.connection })
+    val scope = CoroutineScope(SupervisorJob())
+    val preferences = InMemoryEmbyRoutePreferences()
+    val repo = EmbyServerRepository(executor, IdentityMap(), scope, preferences)
+    try {
+      val original = repo.getAll().single()
+      assertEquals(listOf("local"), original.lines.map { it.id })
+      assertEquals(listOf("shared", "local-proxy"), (repo.loadState.value as EmbyServerLoadState.Ready)
+        .reverseProxies.map { it.id })
+      assertFalse(repo.selectRoute(original, EmbyRouteSelection(lineId = "other")))
+      assertTrue(repo.selectRoute(original, EmbyRouteSelection("local", "local-proxy")))
+      val first = repo.snapshotById(original.id)!!
+      assertEquals("https://mobile-relay.test/r/https://mobile.test/emby", first.effectiveBaseUrl)
+      assertEquals(original.route, first.sharedRoute)
+      repo.refresh()
+      assertEquals(first.routeRevision, repo.snapshotById(first.id)?.routeRevision)
+
+      fixture.lines = listOf(line + ("name" to "New line") + ("base_url" to "https://new.test/emby"))
+      fixture.proxies = listOf(sharedProxy, localProxy + ("url" to "https://new-relay.test/r"))
+      val updated = repo.getAll().single()
+      assertEquals("New line", updated.currentLineName)
+      assertEquals("https://new-relay.test/r/https://new.test/emby", updated.effectiveBaseUrl)
+      assertFalse(repo.isCurrentRoute(PostgresSourceToken(first.sourceKey, first.sourceRevision), first.remoteId,
+        first.routeRevision))
+
+      fixture.proxies = listOf(sharedProxy)
+      val fallback = repo.getAll().single()
+      assertEquals(EmbyRouteSelection(lineId = "local"), fallback.routeSelection)
+      assertEquals("https://shared-relay.test/r/https://new.test/emby", fallback.effectiveBaseUrl)
+      assertFalse(repo.selectRoute(fallback, EmbyRouteSelection("local", "local-proxy")))
+      assertTrue(repo.selectRoute(fallback, EmbyRouteSelection("local", EmbyRouteSelection.NO_REVERSE_PROXY)))
+      fixture.lines = emptyList()
+      fixture.proxies = listOf(sharedProxy, localProxy)
+      val direct = repo.getAll().single()
+      assertEquals(EmbyRouteSelection(reverseProxyId = EmbyRouteSelection.NO_REVERSE_PROXY), direct.routeSelection)
+      assertEquals(original.baseUrl, direct.effectiveBaseUrl)
+      assertTrue(repo.selectRoute(direct, EmbyRouteSelection()))
+      val restored = repo.snapshotById(original.id)!!
+      assertEquals(original.effectiveBaseUrl, restored.effectiveBaseUrl)
+      assertNotEquals(original.routeRevision, restored.routeRevision)
+      assertTrue(fixture.sql.all { it.startsWith("SELECT ") })
+      assertEquals(0, fixture.commits)
+    } finally { scope.cancel() }
+  }
+
+  @Test fun `android choice survives restart and failed reads without crossing sources`() = runBlocking {
+    val fixture = Fixture()
+    val storage = Storage(config)
+    val preferences = InMemoryEmbyRoutePreferences()
+    var offline = false
+    val executor = JdbcPostgresExecutor(storage, PostgresConnectionFactory { _, _ ->
+      if (offline) throw SQLException("offline", "08001")
+      fixture.connection
+    })
+    val scope = CoroutineScope(SupervisorJob())
+    try {
+      fixture.row["reverse_proxy_id"] = "shared"
+      fixture.proxies = listOf(mapOf("id" to "shared", "name" to "Shared", "url" to "https://relay.test/r"))
+      val repo = EmbyServerRepository(executor, IdentityMap(), scope, preferences)
+      val server = repo.getAll().single()
+      val direct = EmbyRouteSelection(reverseProxyId = EmbyRouteSelection.NO_REVERSE_PROXY)
+      assertTrue(repo.selectRoute(server, direct))
+      offline = true
+      repo.refresh()
+      assertFalse(repo.selectRoute(server, EmbyRouteSelection()))
+      assertEquals(direct, preferences.read(server.sourceKey)[server.remoteId])
+      offline = false
+      val restarted = EmbyServerRepository(executor, IdentityMap(), scope, preferences)
+      assertEquals(server.baseUrl, restarted.getAll().single().effectiveBaseUrl)
+      storage.save(config.copy(database = "another"))
+      assertFalse(restarted.selectRoute(server, EmbyRouteSelection()))
+      assertEquals(server.effectiveBaseUrl, restarted.getAll().single().effectiveBaseUrl)
+      storage.save(config.copy())
+      assertEquals(direct, restarted.getAll().single().routeSelection)
+    } finally { scope.cancel() }
   }
 
   private class QueueDispatcher : CoroutineDispatcher() {
