@@ -1,6 +1,7 @@
 package app.marlboroadvance.mpvex.ui.browser.emby
 
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
+import app.marlboroadvance.mpvex.domain.emby.EmbyServerType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -21,6 +22,18 @@ class BrowseResultCacheTest {
     cache.put(EmbyBrowseCache.owner(reverse), query, "reverse result")
     assertEquals("direct result", cache.peek<String>(EmbyBrowseCache.owner(direct), query))
     assertEquals("reverse result", cache.peek<String>(EmbyBrowseCache.owner(reverse), query))
+  }
+
+  @Test fun browseOwnersKeepSameRowAndQuerySeparateAcrossProtocols() {
+    val emby = EmbyServer(name = "fixture", host = "media.fixture.test", username = "fixture", password = "")
+    val jellyfin = emby.copy(serverType = EmbyServerType.JELLYFIN)
+    val query = EmbyBrowseCache.query("items")
+    val cache = BrowseResultCache(clock = { 0L })
+    cache.put(EmbyBrowseCache.owner(emby), query, "Emby result")
+    assertNull(cache.peek<String>(EmbyBrowseCache.owner(jellyfin), query))
+    cache.put(EmbyBrowseCache.owner(jellyfin), query, "Jellyfin result")
+    assertEquals("Emby result", cache.peek<String>(EmbyBrowseCache.owner(emby), query))
+    assertEquals("Jellyfin result", cache.peek<String>(EmbyBrowseCache.owner(jellyfin), query))
   }
 
   @Test fun retainsEmptyResultsAndSeparatesQueriesAndOwners() = runTest {

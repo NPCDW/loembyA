@@ -1,6 +1,7 @@
 package app.marlboroadvance.mpvex.domain.emby.playback
 
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
+import app.marlboroadvance.mpvex.domain.emby.EmbyServerType
 import app.marlboroadvance.mpvex.domain.postgres.PlaybackConfiguration
 import app.marlboroadvance.mpvex.domain.postgres.playbackConfigurationForTest
 import com.github.luben.zstd.Zstd
@@ -13,6 +14,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.Assert.*
@@ -38,13 +40,17 @@ class LoopbackPlaybackServerTest {
     call.responseBody.use { it.write(body) }
   }
 
-  private class Fixture(apiPath: String = "/emby", reverse: Boolean = false) : AutoCloseable {
+  private class Fixture(
+    apiPath: String = "/emby", reverse: Boolean = false, serverType: EmbyServerType = EmbyServerType.EMBY,
+  ) : AutoCloseable {
     val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     val executor = Executors.newCachedThreadPool()
     val directory = Files.createTempDirectory("loemby-loopback-test").toFile()
     val calls = AtomicInteger()
     var playbackBody = ""; var payload = ""
     var playbackEncoding: String? = null
+    @Volatile var playbackAuthorization: String? = null
+    @Volatile var playbackAccept: String? = null
     val server: EmbyServer
     var config: PlaybackConfiguration
     @Volatile var routeRevision = 0L
@@ -59,7 +65,9 @@ class LoopbackPlaybackServerTest {
         configuredBaseUrl = "$origin$apiPath",
         reverseProxyId = if (reverse) "gateway" else "no",
         reverseProxyUrl = if (reverse) "$origin/gateway" else "",
-        client = "client", device = "device", deviceId = "deviceid", clientVersion = "version", userAgent = "agent")
+        client = "client", device = "device", deviceId = "deviceid", clientVersion = "version", userAgent = "agent",
+        serverType = serverType,
+      )
       config = playbackConfigurationForTest(
         source = app.marlboroadvance.mpvex.domain.postgres.PostgresSourceToken("source", 1),
         serverUuid = "uuid",
@@ -70,7 +78,10 @@ class LoopbackPlaybackServerTest {
       }, { config })
       payload = """{"PlaySessionId":"session","MediaSources":[{"Id":"media","Name":"1080p","Container":"mkv","DirectStreamUrl":"/video","MediaStreams":[]}]}"""
       upstream.createContext("$wireBase/Items/item/PlaybackInfo") {
-        calls.incrementAndGet(); playbackBody = it.requestBody.bufferedReader().readText()
+        calls.incrementAndGet()
+        playbackAuthorization = it.requestHeaders.getFirst("Authorization")
+        playbackAccept = it.requestHeaders.getFirst("Accept")
+        playbackBody = it.requestBody.bufferedReader().readText()
         Thread.sleep(25)
         val bytes = payload.toByteArray().let { if (playbackEncoding == "zstd") Zstd.compress(it) else it }
         playbackEncoding?.let { encoding -> it.responseHeaders.add("Content-Encoding", encoding) }
@@ -171,6 +182,109 @@ class LoopbackPlaybackServerTest {
         get(fallback.videoUrl).use { assertEquals(200, it.code); assertEquals("fallback", it.body.string()) }
         assertEquals(2, f.calls.get())
       }
+    }
+  }
+
+  @Test fun jellyfinProfileAndNullableSourcesDriveVersionVideoAndExternalTracks() = runBlocking {
+    Fixture("/jellyfin", reverse = true, serverType = EmbyServerType.JELLYFIN).use { f ->
+      val direct = "/Videos/item/media.mkv"
+      val delivery = "/custom/subtitle?format=ass"
+      val subtitleCalls = AtomicInteger()
+      f.upstream.createContext(f.wireBase + direct) { call ->
+        assertTrue(call.requestHeaders.getFirst("Authorization").startsWith("MediaBrowser "))
+        assertNull(call.requestHeaders.getFirst("X-Emby-Token"))
+        exchange(200, "direct".toByteArray())(call)
+      }
+      f.upstream.createContext("${f.wireBase}/Videos/item/stream") { call ->
+        assertEquals("static=true", call.requestURI.rawQuery)
+        exchange(200, "fallback".toByteArray())(call)
+      }
+      f.upstream.createContext("${f.wireBase}/Audio/item/stream.flac") { call ->
+        assertEquals("static=true&audioStreamIndex=3&mediaSourceId=variant%2F2", call.requestURI.rawQuery)
+        exchange(200, "audio".toByteArray())(call)
+      }
+      f.upstream.createContext("${f.wireBase}/custom/subtitle") { call ->
+        subtitleCalls.incrementAndGet()
+        assertEquals("format=ass", call.requestURI.rawQuery)
+        exchange(200, "subtitle".toByteArray())(call)
+      }
+      f.payload = """{"PlaySessionId":null,"MediaSources":[
+        {"Id":null,"Name":null,"Container":null,"MediaStreams":null,"DirectStreamUrl":" "},
+        {"Id":"variant/2","Name":"4K","DirectStreamUrl":"/jellyfin$direct","MediaStreams":[
+          {"Index":3,"Type":"Audio","IsExternal":true,"Codec":"flac"},
+          {"Type":"Subtitle","IsExternal":true,"DeliveryUrl":"$delivery"}]}]}"""
+      val play = f.local.register(PlaybackSpec(f.server, "item", explicitMediaSourceId = "variant/2"))
+      val resolved = f.local.resolvedForUrl(play)
+      assertEquals(1, resolved.sourceIndex)
+      assertEquals("", resolved.info.PlaySessionId)
+      assertTrue(f.playbackAuthorization!!.startsWith("MediaBrowser "))
+      assertEquals("application/json; profile=\"PascalCase\"", f.playbackAccept)
+      val json = Json
+      assertEquals(json.parseToJsonElement("""{
+        "UserId":"user","MaxStreamingBitrate":1400000000,"EnableDirectPlay":true,"EnableDirectStream":true,
+        "EnableTranscoding":false,"DeviceProfile":{"MaxStaticBitrate":1400000000,
+        "MusicStreamingTranscodingBitrate":1920000,"DirectPlayProfiles":[
+          {"Container":"","Type":"Video"},{"Container":"","Type":"Audio"}]}}"""),
+        json.parseToJsonElement(f.playbackBody))
+      get(resolved.videoUrl).use { assertEquals("direct", it.body.string()) }
+      val streams = resolved.source.MediaStreams.orEmpty()
+      val audio = LoembyMediaSelection.externalAudioUrl(resolved, streams.first())!!
+      get(f.local.registerStream(f.server, audio, "audio")).use { assertEquals("audio", it.body.string()) }
+      val subtitle = LoembyMediaSelection.externalSubtitleUrl(resolved.spec, resolved.source, streams.last())!!
+      val url = LoopbackPlaybackServer.initialUrl(f.server, subtitle)
+      val cached = f.local.subtitleCache.fileForUrl(f.server, url)
+      withTimeout(3000) { while (!cached.isFile) delay(10) }
+      assertNotEquals(cached, f.local.subtitleCache.fileForUrl(f.server.copy(userId = "other-user"), url))
+      assertNotEquals(cached, f.local.subtitleCache.fileForUrl(url))
+      get(f.local.registerSubtitle(f.server, subtitle)).use { assertEquals("subtitle", it.body.string()) }
+      assertEquals(1, subtitleCalls.get())
+      val changed = f.local.resolvedForUrl(play.substringBeforeLast('/') + "/1")
+      assertEquals(0, changed.sourceIndex)
+      get(changed.videoUrl).use { assertEquals("fallback", it.body.string()) }
+      assertEquals(2, f.calls.get())
+    }
+  }
+
+  @Test fun jellyfinNullSourcesProduceNoMediaRedirect() = runBlocking {
+    Fixture("", serverType = EmbyServerType.JELLYFIN).use { f ->
+      f.payload = """{"PlaySessionId":null,"MediaSources":null}"""
+      val play = f.local.register(PlaybackSpec(f.server, "item"))
+      get(play).use { assertEquals(503, it.code); assertNull(it.header("Location")) }
+      assertEquals(1, f.calls.get())
+    }
+  }
+
+  @Test fun jellyfinVideoRedirectKeepsRangeButDoesNotRouteOrAuthenticateAnExternalCdn() = runBlocking {
+    Fixture("/jellyfin", reverse = true, serverType = EmbyServerType.JELLYFIN).use { f ->
+      val cdn = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+      try {
+        cdn.createContext("/asset") { call ->
+          assertNull(call.requestHeaders.getFirst("Authorization"))
+          assertNull(call.requestHeaders.getFirst("X-Emby-Token"))
+          assertNull(call.requestHeaders.getFirst("Accept"))
+          assertEquals("bytes=0-2", call.requestHeaders.getFirst("Range"))
+          assertEquals(f.server.userAgent, call.requestHeaders.getFirst("User-Agent"))
+          exchange(206, "cdn".toByteArray(), mapOf("Content-Range" to "bytes 0-2/4"))(call)
+        }
+        cdn.start()
+        f.upstream.createContext("${f.wireBase}/video") { call ->
+          assertTrue(call.requestHeaders.getFirst("Authorization").startsWith("MediaBrowser "))
+          exchange(302, headers = mapOf("Location" to "http://127.0.0.1:${cdn.address.port}/asset"))(call)
+        }
+        val play = f.local.resolvedForUrl(f.local.register(PlaybackSpec(f.server, "item")))
+        get(play.videoUrl, "bytes=0-2").use { response ->
+          assertEquals(206, response.code)
+          assertEquals("cdn", response.body.string())
+        }
+      } finally { cdn.stop(0) }
+    }
+  }
+
+  @Test fun jellyfinRejectsUnplayableSubtitleRedirectWithoutExposingLocation() = runBlocking {
+    Fixture("", serverType = EmbyServerType.JELLYFIN).use { f ->
+      f.upstream.createContext("/subtitle", exchange(302, headers = mapOf("Location" to "file:///subtitle.ass")))
+      val subtitle = f.local.registerSubtitle(f.server, f.origin + "/subtitle")
+      get(subtitle).use { assertEquals(503, it.code); assertNull(it.header("Location")) }
     }
   }
 

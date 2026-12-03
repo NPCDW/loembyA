@@ -1,6 +1,7 @@
 package app.marlboroadvance.mpvex.ui.browser.emby.components
 
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
+import app.marlboroadvance.mpvex.domain.emby.EmbyServerType
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -29,6 +30,19 @@ class EmbyImageIdentityTest {
       server.copy(device = "other"), server.copy(deviceId = "other"), server.copy(clientVersion = "other"),
       server.copy(userAgent = "other"), server.copy(configuredBaseUrl = "https://other.test/prefix"),
     ).forEach { assertNotEquals(key, EmbyImageLoader.cacheKey(it, url)) }
+  }
+
+  @Test fun identicalUrlsDoNotShareImageOrInFlightCacheAcrossProtocols() {
+    val jellyfin = server.copy(serverType = EmbyServerType.JELLYFIN)
+    val legacyIdentity = EmbyImageLoader.sha256(
+      server.sourceKey, server.sourceRevision.toString(), server.remoteId, server.id.toString(),
+      server.username, server.password, server.userId, server.apiToken,
+      server.client, server.device, server.deviceId, server.clientVersion, server.userAgent, server.baseUrl,
+    )
+    val embyKey = EmbyImageLoader.cacheKey(server, url)
+    assertEquals(EmbyImageLoader.sha256(legacyIdentity, url), embyKey)
+    assertNotEquals(embyKey, EmbyImageLoader.cacheKey(jellyfin, url))
+    assertNotEquals(EmbyImageLoader.connectionCacheKey(server, url), EmbyImageLoader.connectionCacheKey(jellyfin, url))
   }
 
   @Test fun directAndReverseRoutesReuseTheFullOriginalUrlButNotOtherRepresentations() {

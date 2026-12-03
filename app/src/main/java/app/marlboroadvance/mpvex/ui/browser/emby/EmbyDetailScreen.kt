@@ -182,6 +182,7 @@ data class EmbyDetailScreen(
     val scope = rememberCoroutineScope()
 
     val initialServer = server
+    val serverOwner = remember(initialServer) { initialServer?.let(EmbyBrowseCache::owner) }
     var item by remember(itemId, initialServer) {
       mutableStateOf(initialServer?.let { EmbyDetailCache.item(it, itemId) })
     }
@@ -283,8 +284,7 @@ data class EmbyDetailScreen(
      * 「重新进页面」，从而复用上次那批推荐、不重新随机。详见 [EmbyRecommendCache]。
      */
     fun pushChild(screen: Screen) {
-      val sid = server?.id
-      if (sid != null) EmbyRecommendCache.markChildPushed(sid, item?.Id ?: itemId)
+      if (serverOwner != null) EmbyRecommendCache.markChildPushed(serverOwner, item?.Id ?: itemId)
       backStack.add(screen)
     }
 
@@ -343,18 +343,19 @@ data class EmbyDetailScreen(
     //   · item.Id 变化        ⇒ 重新进（或切到另一部片的）详情页
     //   · recommendReloadKey  ⇒ 下拉刷新（见 PullRefreshBox 的 onRefresh）
     // 滚动不在键里，所以无论怎么滚都不会再触发。
-    var recommendItems by remember(itemId) { mutableStateOf<List<EmbyItem>>(emptyList()) }
-    var genreRecommendLabel by remember(itemId) { mutableStateOf<String?>(null) }
-    var genreRecommendItems by remember(itemId) { mutableStateOf<List<EmbyItem>>(emptyList()) }
-    var recommendReloadKey by remember(itemId) { mutableStateOf(0) }
+    var recommendItems by remember(itemId, serverOwner) { mutableStateOf<List<EmbyItem>>(emptyList()) }
+    var genreRecommendLabel by remember(itemId, serverOwner) { mutableStateOf<String?>(null) }
+    var genreRecommendItems by remember(itemId, serverOwner) { mutableStateOf<List<EmbyItem>>(emptyList()) }
+    var recommendReloadKey by remember(itemId, serverOwner) { mutableStateOf(0) }
 
     // Episode 使用共用页面的当前季分页，不再查询旧的相关分集与演员作品。
     val relatedEpisodes = RelatedEpisodes()
 
-    LaunchedEffect(itemId, item?.Id, server?.id, recommendReloadKey) {
+    LaunchedEffect(itemId, item?.Id, serverOwner, recommendReloadKey) {
       val current = item ?: return@LaunchedEffect
       if (current.Type in listOf("Series", "Season", "Episode", "Movie")) return@LaunchedEffect
       val currentServer = server ?: return@LaunchedEffect
+      val owner = serverOwner ?: return@LaunchedEffect
       val currentId = current.Id ?: itemId
 
       // ── 先试「复用」──
@@ -362,7 +363,7 @@ data class EmbyDetailScreen(
       // 见 [EmbyRecommendCache]），就直接拿回上次那批推荐，不再请求、不再随机 ——
       // 用户视角是「我只是点进去看了一眼又回来，推荐不该换」。
       // 从列表 / 首页重新进本页时没有标记 ⇒ 走下面的正常加载，「每次进页面换一批」照旧。
-      val restored = EmbyRecommendCache.takeForRestore(currentServer.id, currentId)
+      val restored = EmbyRecommendCache.takeForRestore(owner, currentId)
       if (restored != null) {
         recommendItems = restored.items
         genreRecommendLabel = restored.genreLabel
@@ -397,7 +398,7 @@ data class EmbyDetailScreen(
       // 回写缓存：下次从子页面返回时复用这一批（含「查不到 → 空」的情况，
       // 否则那种条目返回时还会再请求一轮）。
       EmbyRecommendCache.put(
-        serverId = currentServer.id,
+        owner = owner,
         itemId = currentId,
         items = recommendItems,
         genreLabel = genreRecommendLabel,

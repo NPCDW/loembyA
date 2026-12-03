@@ -57,7 +57,7 @@ object EmbyHttp {
     .addNetworkInterceptor { chain ->
       val req = chain.request()
       val row = req.tag(EmbyServer::class.java)
-      // Refresh this row's identity at every hop, including cross-origin CDN redirects.
+      // Reapply the bound protocol's identity policy at every redirect hop.
       val routed = if (row == null) req else {
         val fresh = sessionServer(row)
         val replayToken = req.tag(ReplayToken::class.java)
@@ -93,7 +93,8 @@ object EmbyHttp {
           if (recovery != null) {
             response.close()
             val replay = req.newBuilder().tag(ReplayToken::class.java, recovery)
-            if (req.url.queryParameter("api_key") != null && EmbyEndpoints.belongsToServer(row, req.url.toString())) {
+            if (!row.isJellyfin && req.url.queryParameter("api_key") != null &&
+              EmbyEndpoints.belongsToServer(row, req.url.toString())) {
               replay.url(req.url.newBuilder().setQueryParameter("api_key", recovery.value).build())
             }
             return@Interceptor chain.proceed(replay.build())

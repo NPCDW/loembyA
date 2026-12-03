@@ -1,6 +1,9 @@
 package app.marlboroadvance.mpvex.domain.emby.playback
 
+import app.marlboroadvance.mpvex.domain.emby.EmbyEndpoints
+import app.marlboroadvance.mpvex.domain.emby.EmbyRequestHeaders
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
+import app.marlboroadvance.mpvex.domain.emby.singleUse
 import com.github.luben.zstd.ZstdInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -22,6 +25,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
+import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -92,27 +96,34 @@ class LoopbackHttpPool {
     retry: Boolean = true,
     redirectPolicy: RedirectPolicy = RedirectPolicy.EXISTING,
   ): Response {
-    val builder = Request.Builder().url(url)
+    val jellyfin = server?.takeIf { it.isJellyfin }
+    val builder = Request.Builder()
+    if (jellyfin != null) builder.url(requireNotNull(jellyfinHttpUrl(url))) else builder.url(url)
     builder.header("Accept-Encoding", "deflate, gzip, br, zstd")
     headers.filterKeys { it.lowercase() !in HOP_BY_HOP }.forEach { (name, value) -> builder.header(name, value) }
-    server?.let { identityHeaders(it).forEach { (name, value) -> builder.header(name, value) } }
+    if (jellyfin == null) server?.let { identityHeaders(it).forEach { (name, value) -> builder.header(name, value) } }
     val verb = method.uppercase()
     val requestBody = body?.toRequestBody(JSON_TYPE)
       ?: if (verb in setOf("POST", "PUT", "PATCH")) "{}".toRequestBody(JSON_TYPE) else null
-    var request = builder.method(verb, requestBody).build()
+    val payload = if (jellyfin != null && !retry) requestBody?.singleUse() else requestBody
+    var request = builder.method(verb, payload).build()
     val client = client(kind, dangerAcceptInvalidCerts)
     var attempt = 0
     var redirects = 0
     while (true) {
       try {
-        val response = client.newCall(request).await()
+        val outgoing = if (jellyfin == null) request else jellyfinRequest(request, jellyfin, kind)
+        val response = client.newCall(outgoing).await()
         if (retry && response.code in TRANSIENT_STATUS && attempt < 3) {
           response.close()
         } else {
           if (redirectPolicy == RedirectPolicy.NONE || kind == Kind.STREAM ||
             response.code !in setOf(301, 302, 303, 307, 308)) return response
           val location = response.header("Location") ?: return response
-          val next = response.request.url.resolve(location) ?: return response
+          val next = if (jellyfin == null) response.request.url.resolve(location) else {
+            LoopbackPlaybackServer.jellyfinRedirectUrl(jellyfin, response.request.url, location)
+          }
+          if (next == null) return response
           if (redirects >= 10) {
             response.close()
             throw java.net.ProtocolException("Too many redirects")
@@ -139,6 +150,22 @@ class LoopbackHttpPool {
       delay(1000L shl attempt)
       attempt++
     }
+  }
+
+  private fun jellyfinRequest(request: Request, server: EmbyServer, kind: Kind): Request {
+    val builder = request.newBuilder()
+    val own = EmbyEndpoints.belongsToServer(server, request.url.toString())
+    request.headers.names().forEach { name ->
+      val lower = name.lowercase()
+      if ((!own && lower !in JELLYFIN_CROSS_ORIGIN_TRANSFER_HEADERS) || lower in JELLYFIN_SCOPED_HEADERS ||
+        lower.startsWith("x-emby-") || lower.startsWith("x-mediabrowser-") || lower.startsWith("x-jellyfin-")
+      ) builder.removeHeader(name)
+    }
+    val url = EmbyRequestHeaders.withoutExternalJellyfinToken(server, request.url)
+    if (url != request.url) builder.url(url)
+    EmbyRequestHeaders.jellyfinHeaders(server, url.toString(), acceptJson = kind == Kind.API)
+      .forEach { (name, value) -> builder.header(name, value) }
+    return builder.build()
   }
 
   suspend fun text(
@@ -240,6 +267,10 @@ class LoopbackHttpPool {
       "proxy-authenticate",
       "proxy-authorization",
     )
+    private val JELLYFIN_SCOPED_HEADERS = setOf(
+      "authorization", "accept", "cookie", "cookie2", "referer", "origin", "host", "user-agent", "x-api-key",
+    )
+    private val JELLYFIN_CROSS_ORIGIN_TRANSFER_HEADERS = setOf("accept-encoding", "icy-metadata", "range", "if-range")
     private val TRANSIENT_STATUS = setOf(408, 429, 500, 502, 503, 504)
     private val JSON_TYPE = "application/json; charset=UTF-8".toMediaType()
   }

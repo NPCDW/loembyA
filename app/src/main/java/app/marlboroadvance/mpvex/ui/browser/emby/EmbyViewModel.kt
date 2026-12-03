@@ -643,8 +643,9 @@ class EmbyViewModel(application: Application, private val boundServer: EmbyServe
    * 另外 60 秒自动过期 —— 兜底 App 其它入口（比如以后加的）改了收藏状态却忘了通知。
    */
   suspend fun loadFavoritePersons(server: EmbyServer, forceRefresh: Boolean = false): List<EmbyItem> {
+    val owner = EmbyBrowseCache.owner(server)
     val cached = favoritePersonsCache
-    if (!forceRefresh && cached != null && cached.first == server.id &&
+    if (!forceRefresh && cached != null && cached.first == owner &&
       SystemClock.elapsedRealtime() - cached.second < FAVORITE_PERSONS_CACHE_TTL_MS
     ) {
       return cached.third
@@ -652,12 +653,12 @@ class EmbyViewModel(application: Application, private val boundServer: EmbyServe
     val list = withContext(Dispatchers.IO) {
       runCatching { repository.getFavoritePersons(server) }.getOrDefault(emptyList())
     }
-    favoritePersonsCache = Triple(server.id, SystemClock.elapsedRealtime(), list)
+    favoritePersonsCache = Triple(owner, SystemClock.elapsedRealtime(), list)
     return list
   }
 
-  /** 收藏演员列表的进程内缓存：serverId → (缓存时间, 名单) */
-  private var favoritePersonsCache: Triple<Long, Long, List<EmbyItem>>? = null
+  /** 收藏演员列表的进程内缓存：连接身份 → (缓存时间, 名单) */
+  private var favoritePersonsCache: Triple<String, Long, List<EmbyItem>>? = null
 
   /** 演员收藏状态发生变化时调用：把缓存作废，收藏页下次进来重新拉 */
   fun invalidateFavoritePersonsCache() {
@@ -672,8 +673,9 @@ class EmbyViewModel(application: Application, private val boundServer: EmbyServe
    * [invalidateFavoriteFacetCache] 作废。
    */
   suspend fun loadFavoriteGenres(server: EmbyServer, forceRefresh: Boolean = false): List<EmbyItem> {
+    val owner = EmbyBrowseCache.owner(server)
     val cached = favoriteGenresCache
-    if (!forceRefresh && cached != null && cached.first == server.id &&
+    if (!forceRefresh && cached != null && cached.first == owner &&
       SystemClock.elapsedRealtime() - cached.second < FAVORITE_PERSONS_CACHE_TTL_MS
     ) {
       return cached.third
@@ -681,14 +683,15 @@ class EmbyViewModel(application: Application, private val boundServer: EmbyServe
     val list = withContext(Dispatchers.IO) {
       runCatching { repository.getFavoriteGenres(server).Items }.getOrDefault(emptyList())
     }
-    favoriteGenresCache = Triple(server.id, SystemClock.elapsedRealtime(), list)
+    favoriteGenresCache = Triple(owner, SystemClock.elapsedRealtime(), list)
     return list
   }
 
   /** 收藏**工作室**（Studio）列表，口径同 [loadFavoriteGenres]。 */
   suspend fun loadFavoriteStudios(server: EmbyServer, forceRefresh: Boolean = false): List<EmbyItem> {
+    val owner = EmbyBrowseCache.owner(server)
     val cached = favoriteStudiosCache
-    if (!forceRefresh && cached != null && cached.first == server.id &&
+    if (!forceRefresh && cached != null && cached.first == owner &&
       SystemClock.elapsedRealtime() - cached.second < FAVORITE_PERSONS_CACHE_TTL_MS
     ) {
       return cached.third
@@ -696,13 +699,13 @@ class EmbyViewModel(application: Application, private val boundServer: EmbyServe
     val list = withContext(Dispatchers.IO) {
       runCatching { repository.getFavoriteStudios(server).Items }.getOrDefault(emptyList())
     }
-    favoriteStudiosCache = Triple(server.id, SystemClock.elapsedRealtime(), list)
+    favoriteStudiosCache = Triple(owner, SystemClock.elapsedRealtime(), list)
     return list
   }
 
-  /** 收藏类型 / 工作室列表的进程内缓存：serverId → (缓存时间, 名单) */
-  private var favoriteGenresCache: Triple<Long, Long, List<EmbyItem>>? = null
-  private var favoriteStudiosCache: Triple<Long, Long, List<EmbyItem>>? = null
+  /** 收藏类型 / 工作室列表的进程内缓存：连接身份 → (缓存时间, 名单) */
+  private var favoriteGenresCache: Triple<String, Long, List<EmbyItem>>? = null
+  private var favoriteStudiosCache: Triple<String, Long, List<EmbyItem>>? = null
 
   /** 类型 / 工作室收藏状态变化时调用：把缓存作废，收藏页下次进来重新拉 */
   fun invalidateFavoriteFacetCache() {
@@ -878,15 +881,16 @@ class EmbyViewModel(application: Application, private val boundServer: EmbyServe
       .take(limit)
   }
 
-  /** 全量演员名单的缓存：serverId → 名单。同一台服务器只拉一次。 */
-  private var actorsCache: Pair<Long, List<EmbyItem>>? = null
+  /** 全量演员名单的缓存：连接身份 → 名单。 */
+  private var actorsCache: Pair<String, List<EmbyItem>>? = null
 
   private suspend fun allActors(server: EmbyServer): List<EmbyItem> {
-    actorsCache?.let { (cachedId, list) -> if (cachedId == server.id) return list }
+    val owner = EmbyBrowseCache.owner(server)
+    actorsCache?.let { (cachedOwner, list) -> if (cachedOwner == owner) return list }
     val list = withContext(Dispatchers.IO) {
       runCatching { EmbyClient.getActors(server, null) }.getOrDefault(emptyList())
     }
-    if (list.isNotEmpty()) actorsCache = server.id to list
+    if (list.isNotEmpty()) actorsCache = owner to list
     return list
   }
 
@@ -1437,7 +1441,7 @@ class EmbyViewModel(application: Application, private val boundServer: EmbyServe
     parentId: String?,
     personIds: List<String>,
   ): Map<String, Int> {
-    val key = "${server.id}|$parentId"
+    val key = EmbyBrowseCache.query(EmbyBrowseCache.owner(server), parentId)
     val hit = personWorkCountsCache
     if (hit != null && hit.first == key &&
       SystemClock.elapsedRealtime() - hit.second < PERSON_WORK_COUNTS_TTL_MS
@@ -1458,7 +1462,7 @@ class EmbyViewModel(application: Application, private val boundServer: EmbyServe
   }
 
   /**
-   * 演员作品数角标的进程内缓存：`(serverId|parentId)` → (缓存时间, PersonId → 条数)。
+   * 演员作品数角标的进程内缓存：`(连接身份, parentId)` → (缓存时间, PersonId → 条数)。
    *
    * 单独一份而不是并进 [actorsCache]：那份是「全量演员名单」（跨库、无 parentId），
    * 这份是「某个库里的作品数」，键不一样，失效时机也不一样。

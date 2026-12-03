@@ -98,8 +98,10 @@ object EmbyClient {
     if (!target.isLoggedIn || target.userId.any { it.isWhitespace() || it in "/?#\\" || it.code < 32 }) {
       throw EmbyEpisodeOperationException("请先登录后再操作")
     }
-    val request = authedRequest(target, "/Users/${target.userId}/$endpoint/$itemId").apply {
-      if (enabled) post(jsonBody("{}")) else delete()
+    val request = authedRequest(target, EmbyUserRoutes.state(target, itemId, endpoint)).apply {
+      val emptyBody = "".toRequestBody(null)
+      if (enabled) post((if (target.isJellyfin) emptyBody else jsonBody("{}")).singleUse())
+      else delete(emptyBody.singleUse())
     }.build()
     var uncertain = false
     val responseData = try {
@@ -275,17 +277,30 @@ object EmbyClient {
     server: EmbyServer,
     path: String,
     extraQuery: Map<String, String?> = emptyMap(),
+  ): Request.Builder = authedRequest(server, EmbyUserRoute(path), extraQuery)
+
+  private fun authedRequest(
+    server: EmbyServer,
+    route: EmbyUserRoute,
+    extraQuery: Map<String, String?> = emptyMap(),
   ): Request.Builder {
-    val server = EmbyHttp.sessionServer(server)
-    val sb = StringBuilder("${EmbyEndpoints.apiBaseUrl(server)}$path")
-    if (extraQuery.isNotEmpty()) {
-      sb.append('?')
-      extraQuery.entries.filter { it.value != null }.joinTo(sb, "&") { (k, v) ->
-        "$k=${java.net.URLEncoder.encode(v!!, "UTF-8")}"
+    val fresh = EmbyHttp.sessionServer(server)
+    val query = route.query + extraQuery
+    val compatible = if (fresh.isJellyfin) query.mapValues { (key, value) ->
+      when (key.lowercase()) {
+        "fields" -> value?.split(',')?.filterNot { it in EMBY_ONLY_ITEM_FIELDS }?.joinToString(",")
+        "userid" -> value?.takeIf { it.isNotEmpty() }
+        "genres", "tags", "officialratings", "studios" -> value?.replace('|', ',')
+        else -> value
       }
-    }
-    return EmbyRequestHeaders.request(server, sb.toString())
+    } else query
+    return EmbyRequestHeaders.request(fresh, route.copy(query = compatible).url(fresh), acceptJson = true)
   }
+
+  // Jellyfin binds Fields as an enum. Ordinary DTO scalars need not be requested as Emby extensions.
+  private val EMBY_ONLY_ITEM_FIELDS = setOf(
+    "BasicSyncInfo", "Size", "SiblingIds", "ProductionYear", "CommunityRating", "PremiereDate", "OfficialRating",
+  )
 
   internal fun authedRequestWithApiKey(
     server: EmbyServer,
@@ -299,7 +314,7 @@ object EmbyClient {
     return authedRequest(server, path, withKey)
   }
 
-  internal fun execString(request: Request): String {
+  internal fun execString(request: Request, client: OkHttpClient = httpClient): String {
     // 计时日志：所有 Emby API 请求（GET/POST/DELETE）都走这一个收口点，所以在这里
     // 打一行就够覆盖全部。用途是回答「到底哪个端点在慢」—— 大媒体库（十万级条目）下
     // `/Items` 系列查询的耗时会随库规模上涨，而外观上只表现为「首页转圈很久」，
@@ -307,12 +322,12 @@ object EmbyClient {
     // ⚠️ 只打 path 不打 query：query 里可能有用户输入的搜索词，不进日志。
     val startedAt = System.nanoTime()
     try {
-      httpClient.newCall(request).execute().use { resp ->
-        val body = resp.body.string()
+      client.newCall(request).execute().use { resp ->
         if (!resp.isSuccessful) {
-          throw EmbyApiException(resp.code, body.ifEmpty { resp.message })
+          val jellyfin = request.tag(EmbyServer::class.java)?.isJellyfin == true
+          throw EmbyApiException(resp.code, if (jellyfin) "" else resp.body.string().ifEmpty { resp.message })
         }
-        return body
+        return resp.body.string()
       }
     } finally {
       val ms = (System.nanoTime() - startedAt) / 1_000_000
@@ -342,8 +357,14 @@ object EmbyClient {
     server: EmbyServer,
     path: String,
     query: Map<String, String?> = emptyMap(),
+  ): T = getJson(server, EmbyUserRoute(path), query)
+
+  private inline fun <reified T> getJson(
+    server: EmbyServer,
+    route: EmbyUserRoute,
+    query: Map<String, String?> = emptyMap(),
   ): T {
-    val req = authedRequest(server, path, query).get().build()
+    val req = authedRequest(server, route, query).get().build()
     val result: T = execJson(req)
     // Apply policy only to item DTOs; authentication, images and other JSON stay untouched.
     @Suppress("UNCHECKED_CAST")
@@ -370,12 +391,20 @@ object EmbyClient {
   internal fun loginJson(username: String, password: String): String =
     json.encodeToString(LoginPayload(username, password))
 
+  // Login carries a password in its body. Do not follow a Location or replay it.
+  private val jellyfinLoginClient by lazy {
+    EmbyHttp.search.newBuilder().followRedirects(false).followSslRedirects(false).build()
+  }
+
+  private fun loginRequest(server: EmbyServer, username: String, password: String): Request {
+    val body = jsonBody(loginJson(username, password))
+    return authedRequest(server, "/Users/AuthenticateByName")
+      .post(if (server.isJellyfin) body.singleUse() else body).build()
+  }
+
   fun authenticateByName(server: EmbyServer, username: String, password: String): EmbyAuthResult {
-    val body = loginJson(username, password)
-    val req = identityRequest(server, "${EmbyEndpoints.apiBaseUrl(server)}/Users/AuthenticateByName")
-      .post(jsonBody(body))
-      .build()
-    return execJson(req)
+    val request = loginRequest(server, username, password)
+    return if (server.isJellyfin) decodeResponseJson(execString(request, jellyfinLoginClient)) else execJson(request)
   }
 
   /** 拉取服务器公开信息（无需登录）。 */
@@ -392,7 +421,7 @@ object EmbyClient {
    * 返回电影、剧集、音乐等顶层库，而不是把所有根级 Item 平铺。
    */
   fun getVirtualFolders(server: EmbyServer): EmbyItemsResult =
-    getJson(server, "/Users/${server.userId}/Views")
+    getJson(server, EmbyUserRoutes.views(server))
 
   /**
    * 继续观看。
@@ -410,7 +439,7 @@ object EmbyClient {
     parentId: String? = null,
   ): EmbyItemsResult = getJson(
     server,
-    "/Users/${server.userId}/Items/Resume",
+    EmbyUserRoutes.resume(server),
     mapOf(
       "startIndex" to startIndex.toString(),
       "limit" to limit.toString(),
@@ -418,7 +447,7 @@ object EmbyClient {
       "MediaTypes" to mediaTypes?.joinToString(","),
       // ⚠️ `Recursive` 必须显式给：Resume 的默认递归行为在个别兼容服务端上不一致，
       //    显式 `true` 与官方客户端一致（Yamby 也是写死 true）。
-      "Recursive" to "true",
+      "Recursive" to "true".takeUnless { server.isJellyfin },
       "ParentId" to parentId,
       "Fields" to ITEM_FIELDS,
       "EnableImages" to "true",
@@ -442,7 +471,7 @@ object EmbyClient {
     if (ids.isEmpty()) return EmbyItemsResult()
     return getJson(
       server,
-      "/Users/${server.userId}/Items",
+      EmbyUserRoutes.items(server),
       mapOf(
         "Ids" to ids.joinToString(","),
         "Recursive" to "true",
@@ -467,7 +496,7 @@ object EmbyClient {
     includeItemTypes: List<String>? = listOf("Movie", "Series"),
   ): List<EmbyItem> = EmbyItemPolicy.filterSupported(getJson<List<EmbyItem>>(
     server,
-    "/Users/${server.userId}/Items/Latest",
+    EmbyUserRoutes.latest(server),
     mapOf(
       "limit" to limit.toString(),
       "ParentId" to parentId,
@@ -586,13 +615,19 @@ object EmbyClient {
     parentId?.let { q["ParentId"] = it }
     sortBy?.let { q["SortBy"] = it }
     sortOrder?.let { q["SortOrder"] = it }
-    filters?.takeIf { it.isNotEmpty() }?.let { q["Filters"] = it.joinToString("|") }
-    isFavorite?.let { q["IsFavorite"] = it.toString() }
+    val otherFilters = if (server.isJellyfin) filters?.filterNot { it == "IsFavorite" } else filters
+    otherFilters?.takeIf { it.isNotEmpty() }?.let {
+      q["Filters"] = it.joinToString(if (server.isJellyfin) "," else "|")
+    }
+    val favorite = isFavorite ?: true.takeIf { server.isJellyfin && filters?.contains("IsFavorite") == true }
+    favorite?.let { q["IsFavorite"] = it.toString() }
     // IsFolder 与 ExcludeItemTypes 是两个维度：前者按「是不是容器」筛，后者按类型名筛。
     // 只传其中一个都会漏 —— 第三方服务端对 ExcludeItemTypes 的支持尤其参差。
     isFolder?.let { q["IsFolder"] = it.toString() }
     includeItemTypes?.takeIf { it.isNotEmpty() }?.let { q["IncludeItemTypes"] = it.joinToString(",") }
-    q["ExcludeItemTypes"] = EmbyItemPolicy.queryExclusions(excludeItemTypes).joinToString(",")
+    val exclusions = EmbyItemPolicy.queryExclusions(excludeItemTypes)
+    q["ExcludeItemTypes"] = (if (server.isJellyfin) exclusions.filterNot { it in EMBY_LIVE_TV_ALIASES } else exclusions)
+      .joinToString(",")
     genres?.takeIf { it.isNotEmpty() }?.let { q["Genres"] = it.joinToString("|") }
     tags?.takeIf { it.isNotEmpty() }?.let { q["Tags"] = it.joinToString("|") }
     // 按 Id 筛（优先）：官方推荐、且不碰会 500 的 Genres 列。逗号分隔。
@@ -621,8 +656,10 @@ object EmbyClient {
     q["EnableImages"] = "true"
     q["EnableUserData"] = "true"
     q["ImageTypeLimit"] = "1"
-    return getJson(server, "/Users/${server.userId}/Items", q)
+    return getJson(server, EmbyUserRoutes.items(server), q)
   }
+
+  private val EMBY_LIVE_TV_ALIASES = setOf("LiveTvChannel", "LiveTvProgram")
 
   /**
    * 照片库：相册（PhotoAlbum）列表。
@@ -982,7 +1019,7 @@ object EmbyClient {
     runCatching {
       getJson<EmbyItem>(
         server,
-        "/Users/${server.userId}/Items/$personId",
+        EmbyUserRoutes.item(server, personId),
         mapOf(
           "EnableUserData" to "true",
           "Fields" to "BasicSyncInfo,CanDelete,CanDownload,PrimaryImageAspectRatio",
@@ -1043,7 +1080,7 @@ object EmbyClient {
     return runCatching {
       getJson<EmbyItem>(
         server,
-        "/Users/${server.userId}/Items/$personId",
+        EmbyUserRoutes.item(server, personId),
         mapOf("EnableUserData" to "true"),
       )
         .takeIf { it.Id == personId }
@@ -1331,15 +1368,16 @@ object EmbyClient {
    * 「优先 TagItems、为空再退回 Tags」的写法，两边都索取就是白搭风险。
    */
   fun getItem(server: EmbyServer, itemId: String): EmbyItem {
-    val path = "/Users/${server.userId}/Items/$itemId"
+    val route = EmbyUserRoutes.item(server, itemId)
+    if (server.isJellyfin) return getJson(server, route)
     // 先按「带 ExternalUrls」的清单要一次，失败再退回不带它的（原因见 [ITEM_FIELDS_WITH_EXTERNAL_URLS]）。
     // ⚠️ 必须显式写 `<EmbyItem>`：runCatching 里推断不出 reified 类型参数。
     val withExternalUrls = runCatching {
-      getJson<EmbyItem>(server, path, mapOf("fields" to ITEM_FIELDS_WITH_EXTERNAL_URLS))
+      getJson<EmbyItem>(server, route, mapOf("fields" to ITEM_FIELDS_WITH_EXTERNAL_URLS))
     }
     // 第二次再失败就让它抛出去 —— 真正的错误（网络 / 鉴权 / 404）不能被吞掉。
     return withExternalUrls.getOrElse {
-      getJson(server, path, mapOf("fields" to ITEM_FIELDS_CORE))
+      getJson(server, route, mapOf("fields" to ITEM_FIELDS_CORE))
     }
   }
 
@@ -1417,14 +1455,15 @@ object EmbyClient {
     limit: Int = 80,
   ): EmbyItemsResult {
     require(term.isNotBlank())
-    val request = authedRequest(server, "/Users/${server.userId}/Items", mapOf(
+    val request = authedRequest(server, EmbyUserRoutes.items(server), mapOf(
       "SearchTerm" to term.trim().take(200),
       "Recursive" to "true",
-      "IncludeItemTypes" to includeItemTypes.joinToString(","),
+      "IncludeItemTypes" to includeItemTypes.joinToString(",").takeUnless { server.isJellyfin && it.isEmpty() },
       "StartIndex" to "0",
       "Limit" to limit.coerceIn(1, 120).toString(),
       "SortBy" to "SortName",
-      "Fields" to "BasicSyncInfo,ProductionYear,CommunityRating",
+      "Fields" to if (server.isJellyfin) "MediaSources" else "BasicSyncInfo,ProductionYear,CommunityRating",
+      "EnableUserData" to "true".takeIf { server.isJellyfin },
       "EnableImages" to "true",
       "ImageTypeLimit" to "1",
     )).get().build()
@@ -1450,9 +1489,9 @@ object EmbyClient {
   }
 
   internal suspend fun authenticateForSearch(server: EmbyServer): EmbyAuthResult {
-    val request = identityRequest(server, "${EmbyEndpoints.apiBaseUrl(server)}/Users/AuthenticateByName")
-      .post(jsonBody(loginJson(server.username, server.password))).build()
-    return json.decodeFromString(EmbySearchHttp.body(request))
+    val request = loginRequest(server, server.username, server.password)
+    val client = if (server.isJellyfin) jellyfinLoginClient else EmbyHttp.search
+    return json.decodeFromString(EmbySearchHttp.body(request, client))
   }
 
   fun searchItems(
@@ -1506,11 +1545,11 @@ object EmbyClient {
     limit: Int? = null,
   ): EmbyItemsResult = getJson(
     server,
-    "/Shows/$seriesId/Seasons",
+    "/Shows/${EmbyUserRoutes.segment(server, seriesId)}/Seasons",
     mapOf(
       "UserId" to server.userId,
       "StartIndex" to startIndex.toString(),
-      "Limit" to (limit ?: 0).toString(),
+      "Limit" to if (server.isJellyfin) limit?.takeIf { it > 0 }?.toString() else (limit ?: 0).toString(),
       "Fields" to "BasicSyncInfo,MediaSourceCount,Overview,Genres,People,Studios,Taglines",
       "EnableUserData" to "true",
     ),
@@ -1530,12 +1569,12 @@ object EmbyClient {
     limit: Int? = null,
   ): EmbyItemsResult = getJson(
     server,
-    "/Shows/$seriesId/Episodes",
+    "/Shows/${EmbyUserRoutes.segment(server, seriesId)}/Episodes",
     mapOf(
       "UserId" to server.userId,
-      "SeasonId" to seasonId,
+      "SeasonId" to seasonId?.takeUnless { server.isJellyfin && it.isEmpty() },
       "StartIndex" to startIndex.toString(),
-      "Limit" to (limit ?: 0).toString(),
+      "Limit" to if (server.isJellyfin) limit?.takeIf { it > 0 }?.toString() else (limit ?: 0).toString(),
       "Fields" to "BasicSyncInfo,MediaSourceCount,Overview,Genres,People,Studios,Taglines,MediaSources",
       "EnableUserData" to "true",
     ),
@@ -1576,8 +1615,8 @@ object EmbyClient {
     sortBy = sortBy ?: "SortName",
     sortOrder = sortOrder ?: "Ascending",
     filters = listOf("IsFavorite"),
-    mediaTypes = mediaTypes,
-    includeItemTypes = includeItemTypes,
+    mediaTypes = mediaTypes.takeUnless { server.isJellyfin && includeItemTypes == null },
+    includeItemTypes = includeItemTypes ?: listOf("Episode", "Series", "Movie", "Season").takeIf { server.isJellyfin },
     startIndex = startIndex,
     limit = limit,
     // 收藏页要按年份 / 评分 / 添加时间做**本地排序**，这几个字段必须显式索取
@@ -2193,7 +2232,7 @@ object EmbyClient {
     q["maxWidth"] = maxWidth.toString()
     maxHeight?.let { q["maxHeight"] = it.toString() }
     q["quality"] = "90"
-    if (server.apiToken.isNotEmpty()) q["api_key"] = server.apiToken
+    if (!server.isJellyfin && server.apiToken.isNotEmpty()) q["api_key"] = server.apiToken
     val qs = q.entries.joinToString("&") { (k, v) ->
       "$k=${java.net.URLEncoder.encode(v, "UTF-8")}"
     }
@@ -2229,7 +2268,7 @@ object EmbyClient {
     maxHeight?.let { q["maxHeight"] = it.toString() }
     format?.let { q["Format"] = it }
     q["quality"] = "90"
-    if (server.apiToken.isNotEmpty()) q["api_key"] = server.apiToken
+    if (!server.isJellyfin && server.apiToken.isNotEmpty()) q["api_key"] = server.apiToken
     val qs = q.entries.joinToString("&") { (k, v) ->
       "$k=${java.net.URLEncoder.encode(v, "UTF-8")}"
     }

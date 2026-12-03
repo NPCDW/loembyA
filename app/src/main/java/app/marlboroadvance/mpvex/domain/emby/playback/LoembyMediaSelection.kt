@@ -2,10 +2,49 @@ package app.marlboroadvance.mpvex.domain.emby.playback
 
 import app.marlboroadvance.mpvex.domain.emby.EmbyEndpoints
 import app.marlboroadvance.mpvex.domain.emby.EmbyMediaSource
+import app.marlboroadvance.mpvex.domain.emby.EmbyMediaSourcePolicy
 import app.marlboroadvance.mpvex.domain.emby.EmbyMediaStream
+import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import app.marlboroadvance.mpvex.domain.emby.formatBitrate
 import app.marlboroadvance.mpvex.domain.emby.formatFileSize
 import java.net.URI
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+internal fun jellyfinPlaybackEndpoint(server: EmbyServer, vararg segments: String): HttpUrl {
+  val base = server.baseUrl.toHttpUrl().newBuilder()
+  segments.forEach {
+    require(it.isNotBlank() && it != "." && it != "..") { "Invalid Jellyfin path segment" }
+    base.addPathSegment(it)
+  }
+  return base.build()
+}
+
+internal fun jellyfinHttpUrl(value: String): HttpUrl? {
+  val uri = runCatching { URI(value) }.getOrNull() ?: return null
+  if ((!uri.scheme.equals("http", true) && !uri.scheme.equals("https", true)) ||
+    uri.host.isNullOrBlank() || uri.rawUserInfo != null || (uri.port != -1 && uri.port !in 1..65535)
+  ) return null
+  return value.toHttpUrlOrNull()
+}
+
+/** Jellyfin's path may already include the configured API prefix, even when it starts with '/'. */
+internal fun resolveJellyfinPlaybackUrl(server: EmbyServer, value: String): String? {
+  val reference = value.trim().takeIf { it.isNotEmpty() } ?: return null
+  val uri = runCatching { URI(reference) }.getOrNull() ?: return null
+  if (uri.isAbsolute) return jellyfinHttpUrl(reference)?.toString()
+  val base = server.baseUrl.toHttpUrl()
+  if (reference.startsWith("//")) return jellyfinHttpUrl("${base.scheme}:$reference")?.toString()
+  val prefix = base.encodedPath.trimEnd('/')
+  val path = uri.rawPath?.takeIf { it.isNotBlank() } ?: return null
+  val initial = if (prefix.isNotEmpty() && (path == prefix || path.startsWith("$prefix/"))) {
+    base.resolve(reference)
+  } else {
+    "${server.baseUrl}/".toHttpUrl().resolve(reference.trimStart('/'))
+  }
+  return initial?.toString()
+}
 
 /** The two lines shown for one Emby media version in mpv and detail selectors. */
 data class LoembyVersionPresentation(val title: String, val details: String)
@@ -126,11 +165,57 @@ object LoembyMediaSelection {
       "/Stream.${stream.Codec ?: "flac"}"
   }
 
+  internal fun externalAudioUrl(resolved: ResolvedPlayback, stream: EmbyMediaStream): String? {
+    val (server, itemId) = resolved.spec
+    if (!server.isJellyfin) return audioStreamPath(itemId, resolved.source, stream)
+    require(stream.IsExternal == true) { "media_streams audio not external" }
+    val index = stream.Index?.takeIf { it >= 0 } ?: return null
+    return jellyfinPlaybackEndpoint(server, "Audio", itemId, streamEndpoint(stream.Codec)).newBuilder()
+      .addQueryParameter("static", "true")
+      .addQueryParameter("audioStreamIndex", index.toString())
+      .addPlaybackIds(resolved.source, resolved.info.PlaySessionId)
+      .build().toString()
+  }
+
+  internal fun externalSubtitleUrl(
+    spec: PlaybackSpec, source: EmbyMediaSource, stream: EmbyMediaStream,
+  ): String? {
+    if (!spec.server.isJellyfin) return subtitleStreamPath(spec.itemId, source, stream)
+    require(stream.IsExternal == true) { "media_streams Subtitles not external" }
+    stream.DeliveryUrl?.let { resolveJellyfinPlaybackUrl(spec.server, it) }
+      ?.takeUnless(EmbyMediaSourcePolicy::isRemoteIsoUrl)?.let { return it }
+    val index = stream.Index?.takeIf { it >= 0 } ?: return null
+    val sourceId = source.Id?.takeUnless { it.isBlank() || it == "." || it == ".." } ?: spec.itemId
+    val codec = stream.Codec.orEmpty().ifBlank { "srt" }
+    return jellyfinPlaybackEndpoint(
+      spec.server, "Videos", spec.itemId, sourceId, "Subtitles", index.toString(), "Stream.$codec",
+    ).toString()
+  }
+
   fun selectedVideoUrl(spec: PlaybackSpec, source: EmbyMediaSource, playSessionId: String): String {
-    spec.overrideUrl?.let { return it }
-    if (spec.useDirectLink && supportsDirectLink(source)) return source.Path!!
-    return source.DirectStreamUrl?.let { EmbyEndpoints.resolveDirectStreamUrl(spec.server, it) }
-      ?: videoStreamPath(spec.itemId, source, playSessionId)
+    if (!spec.server.isJellyfin) {
+      spec.overrideUrl?.let { return it }
+      if (spec.useDirectLink && supportsDirectLink(source)) return source.Path!!
+      return source.DirectStreamUrl?.let { EmbyEndpoints.resolveDirectStreamUrl(spec.server, it) }
+        ?: videoStreamPath(spec.itemId, source, playSessionId)
+    }
+    spec.overrideUrl?.let { return requireNotNull(jellyfinHttpUrl(it)).toString() }
+    if (spec.useDirectLink && supportsDirectLink(source)) {
+      source.Path?.let(::jellyfinHttpUrl)?.let { return it.toString() }
+    }
+    return source.DirectStreamUrl?.let { resolveJellyfinPlaybackUrl(spec.server, it) }
+      ?: jellyfinPlaybackEndpoint(spec.server, "Videos", spec.itemId, streamEndpoint(source.Container)).newBuilder()
+        .addQueryParameter("static", "true")
+        .addPlaybackIds(source, playSessionId)
+        .build().toString()
+  }
+
+  private fun streamEndpoint(container: String?): String =
+    if (container.isNullOrBlank()) "stream" else "stream.$container"
+
+  private fun HttpUrl.Builder.addPlaybackIds(source: EmbyMediaSource, playSessionId: String): HttpUrl.Builder = apply {
+    source.Id?.takeIf { it.isNotBlank() }?.let { addQueryParameter("mediaSourceId", it) }
+    if (playSessionId.isNotBlank()) addQueryParameter("playSessionId", playSessionId)
   }
 
   fun selectTracks(source: EmbyMediaSource, spec: PlaybackSpec): TrackSelection {

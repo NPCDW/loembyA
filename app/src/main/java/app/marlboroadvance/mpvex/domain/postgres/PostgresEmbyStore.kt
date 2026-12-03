@@ -3,6 +3,7 @@ package app.marlboroadvance.mpvex.domain.postgres
 import app.marlboroadvance.mpvex.domain.emby.EmbyReverseProxy
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import app.marlboroadvance.mpvex.domain.emby.EmbyServerLine
+import app.marlboroadvance.mpvex.domain.emby.EmbyServerType
 import java.net.URI
 import java.sql.Connection
 import java.sql.PreparedStatement
@@ -22,10 +23,13 @@ class PostgresEmbyStore(
   private val serverColumns by lazy { columns("emby_server") }
   private val lineColumns by lazy { columns("emby_line") }
 
+  internal val hasServerTypeColumn: Boolean get() = "server_type" in serverColumns
+
   private val serverProjection: String get() = buildList {
     addAll(SERVER_REQUIRED)
     if ("icon_url" in serverColumns) add("icon_url")
     if ("reverse_proxy_id" in serverColumns) add("reverse_proxy_id")
+    if (hasServerTypeColumn) add("server_type")
   }.joinToString(", ")
 
   private val lineProjection: String get() = buildList {
@@ -134,6 +138,7 @@ class PostgresEmbyStore(
       reverseProxyId = if ("reverse_proxy_id" in serverColumns) rows.string("reverse_proxy_id") else "no",
       embyRemoteServerId = rows.string("server_id"),
       iconUrl = if ("icon_url" in serverColumns) rows.string("icon_url") else "",
+      serverType = EmbyServerType.fromSharedValue(if (hasServerTypeColumn) rows.getString("server_type") else null),
     )
   }
 

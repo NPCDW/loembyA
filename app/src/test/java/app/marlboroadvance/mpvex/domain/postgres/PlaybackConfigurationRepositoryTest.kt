@@ -3,12 +3,14 @@ package app.marlboroadvance.mpvex.domain.postgres
 import app.marlboroadvance.mpvex.domain.emby.EmbyRouteSelection
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import app.marlboroadvance.mpvex.domain.emby.EmbyServerLine
+import app.marlboroadvance.mpvex.domain.emby.EmbyServerType
 import app.marlboroadvance.mpvex.domain.emby.ReverseProxyRoute
 import app.marlboroadvance.mpvex.domain.emby.withLocalRoute
 import java.lang.reflect.Proxy
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
+import java.sql.ResultSetMetaData
 import java.sql.SQLException
 import java.sql.Timestamp
 import kotlinx.coroutines.async
@@ -34,8 +36,9 @@ class PlaybackConfigurationRepositoryTest {
 
     assertEquals(f.storage.token, configuration.source)
     assertEquals("server", configuration.serverUuid)
-    assertEquals(4, f.queries.size)
+    assertEquals(5, f.queries.size)
     assertTrue(f.queries.all { it.startsWith("SELECT ") })
+    assertEquals(listOf("SELECT * FROM emby_server LIMIT 0"), f.queries.filter { it.startsWith("SELECT *") })
     assertTrue(f.queries.first().contains("WHERE config_key IN"))
     assertFalse(f.queries.first().contains("SELECT config_key, config_value FROM global_config ORDER"))
     assertEquals(EXPECTED_KEYS, f.globalBindings.toSet())
@@ -48,6 +51,63 @@ class PlaybackConfigurationRepositoryTest {
     assertEquals(Connection.TRANSACTION_REPEATABLE_READ, f.transactionIsolation)
     assertEquals(0, f.commits)
     assertEquals(1, f.rollbacks)
+  }
+
+  @Test fun `legacy schema and noncanonical server types default to Emby in runtime snapshots`() = runBlocking {
+    val f = Fixture()
+    val emby = f.server()
+    val legacy = f.repository.snapshot(emby)
+    assertFalse(f.queries.any { it.contains("server_type") })
+    assertFalse("server_type" in f.readColumns)
+    assertEquals(EmbyServerType.EMBY, f.repository.rawSnapshot().servers.single().serverType)
+    for (value in listOf(null, "Emby", "jellyfin", "Jellyfin ", "Other")) {
+      f.servers.single()["server_type"] = value
+      val raw = f.repository.rawSnapshot(forceRefresh = true)
+      assertTrue(f.queries.any { it.contains("server_type FROM emby_server") })
+      assertTrue("server_type" in f.readColumns)
+      assertEquals(EmbyServerType.EMBY, raw.servers.single().serverType)
+      assertTrue(f.repository.isCurrent(legacy))
+    }
+  }
+
+  @Test fun `type-only database change invalidates playback snapshot independently of routing`() = runBlocking {
+    val f = Fixture()
+    f.servers.single()["server_type"] = "Emby"
+    val emby = f.server()
+    val previous = f.repository.snapshot(emby)
+    val app = f.repository.appNetworkConfiguration()
+
+    f.servers.single()["server_type"] = "Jellyfin"
+    f.now = 60_000_000_000L
+    assertFalse(f.repository.validateCurrent(previous))
+    assertFalse(f.repository.isCurrent(previous))
+    assertTrue(f.repository.isCurrent(app))
+    assertFailure(PostgresFailure.SOURCE_CHANGED) { f.repository.snapshot(emby) }
+    val raw = f.repository.rawSnapshot()
+    assertEquals(EmbyServerType.JELLYFIN, raw.servers.single().serverType)
+    val jellyfin = f.repository.snapshot(emby.copy(serverType = EmbyServerType.JELLYFIN))
+    assertNotEquals(previous.networkFingerprint, jellyfin.networkFingerprint)
+    assertTrue(f.repository.validateCurrent(jellyfin))
+  }
+
+  @Test fun `new catalog protocol can refresh an otherwise fresh runtime snapshot`() = runBlocking {
+    val f = Fixture()
+    f.servers.single()["server_type"] = "Emby"
+    var currentRoute = 1L
+    val repository = PlaybackConfigurationRepository(
+      f.executor,
+      currentRoute = { _, _, revision -> revision == currentRoute },
+      nowNanos = { f.now },
+    )
+    val emby = f.server().copy(routeRevision = currentRoute)
+    val previous = repository.snapshot(emby)
+
+    currentRoute++
+    f.servers.single()["server_type"] = "Jellyfin"
+    val jellyfin = emby.copy(serverType = EmbyServerType.JELLYFIN, routeRevision = currentRoute)
+    assertFalse(repository.isCurrent(previous))
+    assertTrue(repository.isCurrent(repository.snapshot(jellyfin)))
+    assertEquals(2, f.queries.count { it == "SELECT * FROM emby_server LIMIT 0" })
   }
 
   @Test fun `typed parser preserves desktop defaults and runtime behavior`() {
@@ -112,21 +172,21 @@ class PlaybackConfigurationRepositoryTest {
     val f = Fixture()
     val snapshots = kotlinx.coroutines.coroutineScope { List(20) { async { f.repository.snapshot(f.server()) } }.awaitAll() }
     assertTrue(snapshots.all { it.source == snapshots.first().source && it.serverUuid == snapshots.first().serverUuid })
-    assertEquals(4, f.queries.size)
+    assertEquals(5, f.queries.size)
     f.now = 59_000_000_000L
     f.repository.snapshot(f.server())
-    assertEquals(4, f.queries.size)
+    assertEquals(5, f.queries.size)
     f.now = 60_000_000_000L
     f.repository.snapshot(f.server())
-    assertEquals(8, f.queries.size)
+    assertEquals(10, f.queries.size)
 
     val source = f.storage.token
     f.repository.rawSnapshot(source, forceRefresh = true)
-    assertEquals(12, f.queries.size)
+    assertEquals(15, f.queries.size)
     f.storage.change()
     assertFailure(PostgresFailure.SOURCE_CHANGED) { f.repository.rawSnapshot(source) }
     f.repository.snapshot(f.server())
-    assertEquals(16, f.queries.size)
+    assertEquals(20, f.queries.size)
   }
 
   @Test fun `source guarded before read during read and failure never serves expired runtime cache`() = runBlocking {
@@ -181,7 +241,7 @@ class PlaybackConfigurationRepositoryTest {
       playback.simkl.reverseRoute.resolveUrl("https://api.simkl.com/scrobble/start"))
     assertEquals("https://yamtrack-relay.test/r/https://yam.test/hook",
       playback.yamTrack.reverseRoute.resolveUrl("https://yam.test/hook"))
-    assertEquals(4, f.queries.size)
+    assertEquals(5, f.queries.size)
     assertEquals(setOf("app", "trakt", "simkl", "yamtrack", "reverse"), f.reverseBindings.toSet())
     assertTrue(f.queries.last().contains("WHERE id IN"))
     assertTrue(f.queries.last().contains("LIMIT 257"))
@@ -380,7 +440,14 @@ private class Fixture {
                   readCredentials,
                 )
               }
-              sql.contains("FROM emby_server") -> configResultSet(servers, readColumns, readCredentials)
+              sql == "SELECT * FROM emby_server LIMIT 0" -> configResultSet(
+                emptyList(), readColumns, readCredentials, servers.first().keys.toList(),
+              )
+              sql.contains("FROM emby_server") -> {
+                val projection = sql.removePrefix("SELECT ").substringBefore(" FROM ").split(", ")
+                check(servers.all { it.keys.containsAll(projection) }) { "Server projection contains an absent column" }
+                configResultSet(servers, readColumns, readCredentials, projection)
+              }
               sql.contains("FROM emby_line") -> configResultSet(lines, readColumns, readCredentials)
               sql.contains("FROM reverse_proxy_server") -> {
                 reverseBindings += bindings.values
@@ -412,11 +479,18 @@ private fun configResultSet(
   rows: List<Map<String, Any?>>,
   readColumns: MutableSet<String>,
   readCredentials: MutableSet<String>,
+  columnLabels: List<String> = emptyList(),
 ): ResultSet {
   var index = -1
   return jdbcProxy(ResultSet::class.java) { name, args -> when (name) {
     "next" -> { index++; index < rows.size }
+    "getMetaData" -> jdbcProxy(ResultSetMetaData::class.java) { method, parameters -> when (method) {
+      "getColumnCount" -> columnLabels.size
+      "getColumnLabel" -> columnLabels[(parameters!![0] as Int) - 1]
+      else -> null
+    } }
     "getString" -> (args!![0] as String).let { column ->
+      check(columnLabels.isEmpty() || column in columnLabels) { "Server column was not projected" }
       readColumns += column
       rows[index][column]?.toString()?.also { if (column in setOf("username", "password")) readCredentials += it }
     }

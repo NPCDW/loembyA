@@ -191,7 +191,7 @@ object EmbyEndpoints {
     val pathOnly = path.substringBefore('?').substringBefore('#')
     val original = if (prefix.isEmpty() || hasPathPrefix(pathOnly, prefix)) {
       server.hostUrl + path
-    } else base + if (path.startsWith("/emby/", true)) path.substring(5) else path
+    } else base + if (!server.isJellyfin && path.startsWith("/emby/", true)) path.substring(5) else path
     return reverse(server, original)
   }
 
@@ -216,10 +216,13 @@ object EmbyEndpoints {
   private fun isApiPath(server: EmbyServer, path: String): Boolean {
     val prefix = embyApiBaseUrl(server.baseUrl).toHttpUrlOrNull()!!.encodedPath.trimEnd('/')
     if (hasPathPrefix(path, prefix)) return true
-    val endpoint = path.lowercase().removePrefix("/").removePrefix("emby/").substringBefore('/')
-    return endpoint in API_ROOTS
+    val pathWithoutSlash = path.lowercase().removePrefix("/")
+    val endpoint = (if (server.isJellyfin) pathWithoutSlash else pathWithoutSlash.removePrefix("emby/"))
+      .substringBefore('/')
+    return endpoint in API_ROOTS || (server.isJellyfin && endpoint in JELLYFIN_API_ROOTS)
   }
 
+  private val JELLYFIN_API_ROOTS = setOf("userviews", "useritems", "userfavoriteitems", "userplayeditems")
   private val API_ROOTS = setOf("items", "videos", "audio", "users", "sessions", "system", "persons",
     "shows", "movies", "genres", "studios", "artists", "musicgenres", "years", "search", "collections",
     "displaypreferences", "scheduledtasks", "notifications", "branding", "plugins")

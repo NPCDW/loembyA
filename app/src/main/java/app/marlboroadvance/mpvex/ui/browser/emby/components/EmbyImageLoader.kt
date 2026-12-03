@@ -85,7 +85,7 @@ object EmbyImageLoader {
     diskBytesEstimate.set(-1L)
   }
 
-  /** Bitmap, Coil and palette caches share an identity for the full original image URL. */
+  /** Bitmap, Coil and palette caches share a protocol-bound identity for the full original image URL. */
   fun cacheKey(server: EmbyServer, url: String): String =
     sha256(identityFingerprint(server), EmbyEndpoints.originalUrl(server, url))
 
@@ -101,7 +101,10 @@ object EmbyImageLoader {
       server.username, server.password, server.userId, server.apiToken,
       server.client, server.device, server.deviceId, server.clientVersion, server.userAgent,
       server.baseUrl,
-    ).also { identityFingerprints[server] = it }
+    ).let { identity ->
+      // Keep existing Emby disk-cache keys while isolating Jellyfin even for identical URLs.
+      if (server.isJellyfin) sha256(identity, server.serverType.name) else identity
+    }.also { identityFingerprints[server] = it }
   }
 
   internal fun sha256(vararg parts: String): String {

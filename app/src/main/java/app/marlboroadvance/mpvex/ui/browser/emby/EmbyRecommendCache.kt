@@ -67,20 +67,20 @@ internal object EmbyRecommendCache {
   private val entries = LinkedHashMap<String, Entry>()
 
   private fun key(
-    serverId: Long,
+    owner: String,
     itemId: String,
-  ): String = "$serverId/$itemId"
+  ): String = EmbyBrowseCache.query(owner, itemId)
 
   /** 加载成功后写入（含空结果 —— 空也要存，否则「查不到推荐」的条目返回时会再请求一轮）。 */
   @Synchronized
   fun put(
-    serverId: Long,
+    owner: String,
     itemId: String,
     items: List<EmbyItem>,
     genreLabel: String?,
     genreItems: List<EmbyItem>,
   ) {
-    val k = key(serverId, itemId)
+    val k = key(owner, itemId)
     val entry = entries.getOrPut(k) { Entry() }
     entry.items = items
     entry.genreLabel = genreLabel
@@ -91,10 +91,10 @@ internal object EmbyRecommendCache {
   /** 详情页 push 子页面**之前**调用：给这一条打上「有子页面」标记。 */
   @Synchronized
   fun markChildPushed(
-    serverId: Long,
+    owner: String,
     itemId: String,
   ) {
-    entries[key(serverId, itemId)]?.markChild()
+    entries[key(owner, itemId)]?.markChild()
   }
 
   /**
@@ -103,10 +103,10 @@ internal object EmbyRecommendCache {
    */
   @Synchronized
   fun takeForRestore(
-    serverId: Long,
+    owner: String,
     itemId: String,
   ): Entry? {
-    val entry = entries[key(serverId, itemId)] ?: return null
+    val entry = entries[key(owner, itemId)] ?: return null
     if (!entry.hasChild) return null
     val fresh = entry.childStillFresh()
     // 无论新不新鲜都消费掉：陈旧标记留着只会误伤下一次真正的「重新进入」。

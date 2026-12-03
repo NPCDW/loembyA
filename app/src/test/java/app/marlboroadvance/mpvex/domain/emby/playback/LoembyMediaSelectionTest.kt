@@ -3,6 +3,7 @@ package app.marlboroadvance.mpvex.domain.emby.playback
 import app.marlboroadvance.mpvex.domain.emby.EmbyMediaSource
 import app.marlboroadvance.mpvex.domain.emby.EmbyMediaStream
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
+import app.marlboroadvance.mpvex.domain.emby.EmbyServerType
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -88,6 +89,35 @@ class LoembyMediaSelectionTest {
     listOf("https://cdn.example.org/video.mkv", "//cdn.example.org/video.mkv", "file:///media/video.mkv", "").forEach {
       assertEquals(fallback, LoembyMediaSelection.selectedVideoUrl(spec, source.copy(DirectStreamUrl = it), "session"))
     }
+  }
+
+  @Test fun jellyfinMediaReferencesKeepOriginalPrefixAndRejectNonHttpSchemesAndUserInfo() {
+    val jellyfin = server.copy(
+      configuredBaseUrl = "https://media.example/jellyfin", serverType = EmbyServerType.JELLYFIN,
+    )
+    val jellyfinSpec = PlaybackSpec(jellyfin, "item/one")
+    val media = EmbyMediaSource(Id = "version&1", Container = "mkv")
+    val subtitle = EmbyMediaStream(Index = 3, IsExternal = true)
+    val fallback = "https://media.example/jellyfin/Videos/item%2Fone/stream.mkv" +
+      "?static=true&mediaSourceId=version%261&playSessionId=session%2B1"
+    for (url in listOf("file:///video.mkv", "smb://host/video.mkv", "https://user@media.example/video.mkv", " ")) {
+      assertEquals(fallback, LoembyMediaSelection.selectedVideoUrl(jellyfinSpec, media.copy(DirectStreamUrl = url),
+        "session+1"))
+    }
+    for (url in listOf("/Videos/file?sig=a%2Fb", "Videos/file?sig=a%2Fb", "/jellyfin/Videos/file?sig=a%2Fb")) {
+      assertEquals("https://media.example/jellyfin/Videos/file?sig=a%2Fb",
+        LoembyMediaSelection.selectedVideoUrl(jellyfinSpec, media.copy(DirectStreamUrl = url), ""))
+    }
+    assertEquals("https://cdn.example/video.mkv", LoembyMediaSelection.selectedVideoUrl(
+      jellyfinSpec, media.copy(DirectStreamUrl = "//cdn.example/video.mkv"), "",
+    ))
+    assertEquals(
+      "https://media.example/jellyfin/Videos/item%2Fone/item%2Fone/Subtitles/3/Stream.srt",
+      LoembyMediaSelection.externalSubtitleUrl(
+        jellyfinSpec, EmbyMediaSource(), subtitle.copy(DeliveryUrl = "content://s"),
+      ),
+    )
+    assertNull(LoembyMediaSelection.externalSubtitleUrl(jellyfinSpec, media, subtitle.copy(Index = null)))
   }
 
   @Test fun trackDefaultsSubtitleScoringAndManualSentinels() {

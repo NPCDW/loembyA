@@ -1,6 +1,7 @@
 package app.marlboroadvance.mpvex.domain.emby.playback
 
 import android.content.Context
+import app.marlboroadvance.mpvex.domain.emby.EmbyEndpoints
 import app.marlboroadvance.mpvex.domain.emby.EmbyItem
 import app.marlboroadvance.mpvex.domain.emby.EmbyMediaSourcePolicy
 import app.marlboroadvance.mpvex.domain.emby.EmbyRepository
@@ -40,6 +41,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Response
 import java.io.IOException
@@ -66,6 +68,7 @@ class LoopbackPlaybackServer internal constructor(
   private val mutableErrors = MutableSharedFlow<PlaybackNetworkError>(extraBufferCapacity = 32)
   val errors: SharedFlow<PlaybackNetworkError> = mutableErrors
   private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+  private val jellyfinJson = Json(json) { coerceInputValues = true }
   private val ready = CompletableDeferred<Int>()
   private val started = AtomicBoolean()
   @Volatile private var port: Int = 0
@@ -162,21 +165,37 @@ class LoopbackPlaybackServer internal constructor(
     val server = login(original.server) ?: throw IOException("emby_server not found")
     server.requireSupportedConnection()
     val config = snapshot(server).also { lastKnownSubtitleCache = it.subtitleCache }
-    val isPlayback = config.isPlayback
     val body = buildJsonObject {
-      put("UserId", server.userId); put("IsPlayback", isPlayback)
-      put("MaxStreamingBitrate", 1400000000); put("MaxStaticBitrate", 1400000000)
+      if (!server.isJellyfin || server.userId.isNotBlank()) put("UserId", server.userId)
+      if (!server.isJellyfin) put("IsPlayback", config.isPlayback)
+      put("MaxStreamingBitrate", 1400000000)
+      if (!server.isJellyfin) put("MaxStaticBitrate", 1400000000)
       put("EnableDirectPlay", true); put("EnableDirectStream", true); put("EnableTranscoding", false)
       putJsonObject("DeviceProfile") {
+        if (server.isJellyfin) {
+          put("MaxStaticBitrate", 1400000000)
+          put("MusicStreamingTranscodingBitrate", 1920000)
+        }
         put("DirectPlayProfiles", buildJsonArray {
           add(buildJsonObject { put("Container", ""); put("Type", "Video") })
           add(buildJsonObject { put("Container", ""); put("Type", "Audio") })
         })
       }
     }.toString()
-    val playbackInfoUrl = "${server.effectiveBaseUrl}/Items/${original.itemId}/PlaybackInfo"
-    val text = requestTextWithRedirects(server, playbackInfoUrl, body, config)
-    val info = json.decodeFromString<LoopbackPlaybackInfo>(text)
+    val info = if (server.isJellyfin) {
+      val url = jellyfinPlaybackEndpoint(server, "Items", original.itemId, "PlaybackInfo")
+      http.execute(
+        server = server, url = initialUrl(server, url.toString()), method = "POST", body = body,
+        dangerAcceptInvalidCerts = invalidCerts(config), retry = false,
+        redirectPolicy = LoopbackHttpPool.RedirectPolicy.NONE,
+      ).use {
+        if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
+        withContext(Dispatchers.IO) { jellyfinJson.decodeFromString<LoopbackPlaybackInfo>(it.body.string()) }
+      }
+    } else {
+      val url = "${server.effectiveBaseUrl}/Items/${original.itemId}/PlaybackInfo"
+      json.decodeFromString<LoopbackPlaybackInfo>(requestTextWithRedirects(server, url, body, config))
+    }
     info.ErrorCode?.let { throw IOException("Emby Playback Info Error: $it") }
     val sourceIndex = LoembyMediaSelection.selectSourceIndex(info.MediaSources, original, key.select,
       config.automaticVersionPolicy)
@@ -190,9 +209,10 @@ class LoopbackPlaybackServer internal constructor(
       "只支持 Emby HTTP(S) 媒体流"
     }
     // Launch every external subtitle against the pre-play indices before exposing the video redirect.
+    val subtitleServer = if (server.isJellyfin) current(server) else server
     for (stream in source.MediaStreams.orEmpty()) if (stream.Type == "Subtitle" && stream.IsExternal == true) {
-      val path = LoembyMediaSelection.subtitleStreamPath(spec.itemId, source, stream)
-      subtitleCache.precache(scope, server, initialUrl(server, path), invalidCerts(config))
+      val url = LoembyMediaSelection.externalSubtitleUrl(spec, source, stream) ?: continue
+      subtitleCache.precache(scope, subtitleServer, initialUrl(subtitleServer, url), invalidCerts(config))
     }
     current(server) // Reject late results from invalidated credential/source snapshots.
     val video = registerRequest(server, upstream, "video", key, subtitle = false)
@@ -252,6 +272,10 @@ class LoopbackPlaybackServer internal constructor(
 
   private suspend fun registerRequest(server: EmbyServer, upstream: String, type: String, owner: Key?, subtitle: Boolean): String {
     require(subtitle || type.matches(Regex("[A-Za-z0-9_-]+"))) { "Invalid stream type" }
+    if (server.isJellyfin) {
+      val target = logicalUpstreamUrl(server, initialUrl(server, upstream))
+      require(!EmbyMediaSourcePolicy.isRemoteIsoUrl(target)) { EmbyMediaSourcePolicy.ISO_PLAYBACK_ERROR }
+    }
     val port = awaitReady()
     val id = UUID.randomUUID().toString()
     requests[id] = Upstream(server, upstream, owner)
@@ -284,12 +308,16 @@ class LoopbackPlaybackServer internal constructor(
       catch (failure: Throwable) { return call.networkFailure(safeFailure(failure)) }
       if (response.code !in 300..399) break
       val location = response.header("Location")
-      val requestUrl = logicalUpstreamUrl(server, response.request.url.toString()).toHttpUrlOrNull()
+      val requestUrl = response.request.url
       response.close()
       if (location == null) return call.networkFailure("手动重定向失败，媒体流响应没有 Location 头")
-      val resolved = requestUrl?.resolve(location)?.toString()
-        ?: return call.networkFailure("手动重定向失败，Location 地址无效")
-      url = routeUpstream(server, resolved)
+      val next = if (server.isJellyfin) {
+        jellyfinRedirectUrl(server, requestUrl, location)?.toString()
+      } else {
+        logicalUpstreamUrl(server, requestUrl.toString()).toHttpUrlOrNull()?.resolve(location)?.toString()
+          ?.let { routeUpstream(server, it) }
+      }
+      url = next ?: return call.networkFailure("手动重定向失败，Location 地址无效")
       redirects++
     }
     response.use { upstream ->
@@ -334,7 +362,7 @@ class LoopbackPlaybackServer internal constructor(
       catch (cancelled: CancellationException) { throw cancelled }
       catch (_: Throwable) { return call.plain(503, "emby_server 不存在") }
     val url = initialUrl(server, request.url)
-    val file = subtitleCache.fileForUrl(url)
+    val file = subtitleCache.fileForUrl(server, url)
     if (file.exists()) {
       val input = try { withContext(Dispatchers.IO) { file.inputStream() } }
         catch (failure: Throwable) { return call.plain(500, "从缓存读取失败 ${safeFailure(failure)}") }
@@ -348,11 +376,16 @@ class LoopbackPlaybackServer internal constructor(
     val config = try { snapshot(server).also { lastKnownSubtitleCache = it.subtitleCache } }
       catch (cancelled: CancellationException) { throw cancelled }
       catch (failure: Throwable) { return call.plain(500, "http连接池获取失败 ${safeFailure(failure)}") }
-    val response = try { executeFollowingRedirects(server, url, config, LoopbackHttpPool.Kind.IMAGE) }
-      catch (cancelled: CancellationException) { throw cancelled }
-      catch (failure: Throwable) { return call.plain(503, safeFailure(failure)) }
+    val response = try {
+      if (server.isJellyfin) {
+        http.execute(server, url, kind = LoopbackHttpPool.Kind.IMAGE, dangerAcceptInvalidCerts = invalidCerts(config))
+      } else executeFollowingRedirects(server, url, config, LoopbackHttpPool.Kind.IMAGE)
+    } catch (cancelled: CancellationException) { throw cancelled }
+    catch (failure: Throwable) { return call.plain(503, safeFailure(failure)) }
     // Miss intentionally does not write a file, unlike the pre-play cache task.
     response.use {
+      // A blocked, invalid or Location-less Jellyfin hop must not redirect the native player itself.
+      if (server.isJellyfin && response.code in 300..399) return call.plain(503, "字幕重定向失败")
       appendHeaders(call, response)
       call.rawOutput(status = HttpStatusCode.fromValue(response.code)) {
         withContext(Dispatchers.IO) { response.body.byteStream().use { it.copyTo(this@rawOutput) } }
@@ -454,10 +487,20 @@ class LoopbackPlaybackServer internal constructor(
     private fun reversePrefix(server: EmbyServer): String =
       if (server.reverseProxyId.isNotBlank() && server.reverseProxyId != "no")
         server.reverseProxyUrl.trim().let { if (it.endsWith('/')) it else "$it/" } else ""
-    private fun initialUrl(server: EmbyServer, url: String): String =
-      if (url.toHttpUrlOrNull() != null) url else "${server.effectiveBaseUrl}/${url.trimStart('/')}"
+    internal fun initialUrl(server: EmbyServer, url: String): String = if (server.isJellyfin) {
+      routeUpstream(server, requireNotNull(resolveJellyfinPlaybackUrl(server, url)) { "Invalid Jellyfin URL" })
+    } else if (url.toHttpUrlOrNull() != null) url else "${server.effectiveBaseUrl}/${url.trimStart('/')}"
+
     private fun routeUpstream(server: EmbyServer, absolute: String): String =
-      applyReverseProxyUrl(absolute, reversePrefix(server))
+      if (server.isJellyfin && !EmbyEndpoints.belongsToServer(server, absolute)) absolute
+      else applyReverseProxyUrl(absolute, reversePrefix(server))
+
+    internal fun jellyfinRedirectUrl(server: EmbyServer, requestUrl: HttpUrl, location: String): HttpUrl? {
+      val base = jellyfinHttpUrl(logicalUpstreamUrl(server, requestUrl.toString())) ?: return null
+      val target = base.resolve(location)?.toString()?.let(::jellyfinHttpUrl)?.toString() ?: return null
+      if (EmbyMediaSourcePolicy.isRemoteIsoUrl(logicalUpstreamUrl(server, target))) return null
+      return jellyfinHttpUrl(routeUpstream(server, target))
+    }
     private fun logicalUpstreamUrl(server: EmbyServer, routed: String): String {
       val prefix = reversePrefix(server)
       return if (prefix.isNotEmpty()) reverseTarget(routed, prefix) ?: routed else routed

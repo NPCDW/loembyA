@@ -2058,7 +2058,7 @@ open class PlayerActivity :
         val itemId = currentEmbyItemId()
         if (serverId != null && !itemId.isNullOrBlank()) {
           val server = runCatching { embyRepository.getServer(serverId) }.getOrNull()
-          if (server != null) {
+          if (server != null && !server.isJellyfin) {
             val result = runCatching { embyRepository.getItemIntros(server, itemId) }.getOrNull()
             result?.Segments?.forEach { seg ->
               if (!seg.isValid) return@forEach

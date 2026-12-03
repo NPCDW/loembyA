@@ -199,7 +199,8 @@ class EmbyServerRepository internal constructor(
     val servers = sharedServers.map { shared ->
       val server = shared.withLocalRoute(selections[shared.remoteId] ?: EmbyRouteSelection(), proxies)
       val old = previous[server.remoteId]
-      val revision = if (old != null && old.route == server.route && old.connectionError == server.connectionError) {
+      val revision = if (old != null && old.serverType == server.serverType &&
+        old.route == server.route && old.connectionError == server.connectionError) {
         old.routeRevision
       } else {
         ++nextRouteRevision

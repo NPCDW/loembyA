@@ -637,11 +637,132 @@ class EmbyHttpNetworkTest {
     fixture.take()
   }
 
+  @Test fun `Jellyfin user reads use root routes or the configured prefix and PascalCase JSON`() = runBlocking {
+    val fixture = fixture()
+    for (prefix in listOf("", "/tenant/jellyfin")) {
+      val server = row(fixture.url(path = prefix)).copy(serverType = EmbyServerType.JELLYFIN)
+      val response = """{"Items":[{"Id":"movie","Type":"Movie"}],"TotalRecordCount":20}"""
+      fun request(path: String): okhttp3.HttpUrl {
+        val captured = fixture.take()
+        assertEquals("GET", captured.method)
+        assertEquals("application/json; profile=\"PascalCase\"", captured.header("Accept"))
+        assertTrue(captured.header("Authorization").orEmpty().startsWith("MediaBrowser "))
+        assertNull(captured.header("X-Emby-Token"))
+        val url = "http://fixture.test${captured.uri}".toHttpUrl()
+        assertEquals("$prefix$path", url.encodedPath)
+        val userKey = url.queryParameterNames.first { it.equals("userId", true) }
+        assertEquals(server.userId, url.queryParameter(userKey))
+        return url
+      }
+      fixture.enqueue(body = response)
+      assertEquals("movie", EmbyClient.getVirtualFolders(server).Items.single().Id)
+      request("/UserViews")
+      fixture.enqueue(body = response)
+      EmbyClient.getResumeItems(server, startIndex = 5, limit = 10)
+      val resume = request("/UserItems/Resume")
+      assertEquals("5", resume.queryParameter("startIndex"))
+      assertNull(resume.queryParameter("Recursive"))
+      fixture.enqueue(body = """[{"Id":"movie","Type":"Movie"}]""")
+      assertEquals("movie", EmbyClient.getLatestItems(server).single().Id)
+      request("/Items/Latest")
+      fixture.enqueue(body = response)
+      EmbyClient.getFavoriteItems(server)
+      val favorite = request("/Items")
+      assertEquals("true", favorite.queryParameter("IsFavorite"))
+      assertNull(favorite.queryParameter("Filters"))
+      assertFalse(favorite.queryParameter("Fields").orEmpty().contains("BasicSyncInfo"))
+      fixture.enqueue(body = response)
+      assertEquals(20, EmbyClient.searchMediaPage(server, "电 影", listOf("Movie")).TotalRecordCount)
+      val search = request("/Items")
+      assertEquals("电 影", search.queryParameter("SearchTerm"))
+      assertEquals("MediaSources", search.queryParameter("Fields"))
+      fixture.enqueue(body = response)
+      EmbyClient.getEpisodes(server, "series", "season")
+      val episodes = request("/Shows/series/Episodes")
+      assertEquals("season", episodes.queryParameter("SeasonId"))
+      assertNull(episodes.queryParameter("Limit"))
+      assertNull(EmbyClient.imageUrl(server, "movie").toHttpUrl().queryParameter("api_key"))
+    }
+  }
+
+  @Test fun `Jellyfin sign in encodes device identity omits stale token and does not follow redirects`() {
+    val fixture = fixture()
+    val other = fixture()
+    val server = row(fixture.url(path = "/jf")).copy(serverType = EmbyServerType.JELLYFIN, client = "Fixture Client")
+    fixture.enqueue(body = """{"User":{"Id":"user"}}""")
+    assertEquals("user", EmbyClient.authenticateByName(server, server.username, server.password).User?.Id)
+    val login = fixture.take()
+    assertEquals("/jf/Users/AuthenticateByName", login.uri)
+    assertTrue(login.header("Authorization").orEmpty().startsWith("MediaBrowser Client=\"Fixture%20Client\""))
+    assertFalse(login.header("Authorization").orEmpty().contains("Token="))
+    assertNull(login.header("X-Emby-Authorization"))
+    assertEquals("application/json; profile=\"PascalCase\"", login.header("Accept"))
+
+    fixture.enqueue(307, location = other.url(path = "/elsewhere"))
+    assertThrows(EmbyApiException::class.java) {
+      EmbyClient.authenticateByName(server, server.username, server.password)
+    }
+    assertEquals("POST", fixture.take().method)
+    assertFalse(other.hasRequest())
+  }
+
+  @Test fun `Jellyfin applies Movie and Episode state writes once and reads back empty results`() {
+    val fixture = fixture()
+    val server = row(fixture.url(path = "/jf")).copy(serverType = EmbyServerType.JELLYFIN)
+    fixture.enqueue(204)
+    fixture.enqueue(body = """{"Id":"movie","Type":"Movie","UserData":{"IsFavorite":true}}""")
+    assertTrue(EmbyClient.setMediaFavorite(server, EmbyItem(Id = "movie", Type = "Movie"), true).IsFavorite)
+    val favorite = fixture.take()
+    assertEquals("POST", favorite.method)
+    assertEquals("/jf/UserFavoriteItems/movie?userId=${server.userId}", favorite.uri)
+    assertEquals("", favorite.body)
+    assertNull(favorite.header("Content-Type"))
+    assertEquals("/jf/Items/movie?userId=${server.userId}", fixture.take().uri)
+
+    fixture.enqueue(503, retryAfter = "0")
+    fixture.enqueue(body = """{"Id":"episode","Type":"Episode","UserData":{"Played":false}}""")
+    assertFalse(EmbyClient.setMediaPlayed(server, EmbyItem(Id = "episode", Type = "Episode"), false).Played)
+    val played = fixture.take()
+    assertEquals("DELETE", played.method)
+    assertEquals("/jf/UserPlayedItems/episode?userId=${server.userId}", played.uri)
+    assertEquals("/jf/Items/episode?userId=${server.userId}", fixture.take().uri)
+    assertFalse(fixture.hasRequest())
+  }
+
+  @Test fun `Jellyfin redirect attaches identity only for the bound origin and its selected relay`() {
+    val fixture = fixture()
+    val server = row(fixture.url("origin.fixture.test", "/jf")).copy(
+      serverType = EmbyServerType.JELLYFIN,
+      reverseProxyId = "relay", reverseProxyUrl = fixture.url("relay.fixture.test", "/forward"),
+    )
+    val base = EmbyEndpoints.apiBaseUrl(server)
+    fixture.enqueue(302, location = fixture.url("relay.fixture.test", "/forward/http://other.fixture.test/image"))
+    fixture.enqueue(302, location = fixture.url("cdn.fixture.test", "/image?sig=a%2Fb&api_key=${server.apiToken}"))
+    fixture.enqueue(302, location = "$base/Items/1/Images/Primary")
+    fixture.enqueue()
+    val request = EmbyRequestHeaders.request(server, "$base/UserViews", acceptJson = true).build()
+    assertEquals(200, execute(client(), request))
+    val own = fixture.take()
+    assertTrue(own.header("Authorization").orEmpty().contains("Token=\"${server.apiToken}\""))
+    val relay = fixture.take()
+    val cdn = fixture.take()
+    assertEquals("/image?sig=a%2Fb", cdn.uri)
+    listOf(relay, cdn).forEach { foreign ->
+      assertNull(foreign.header("Authorization"))
+      assertNull(foreign.header("Accept"))
+      assertNull(foreign.header("X-Emby-Token"))
+      assertEquals(server.userAgent, foreign.header("User-Agent"))
+    }
+    assertEquals(own.header("Authorization"), fixture.take().header("Authorization"))
+  }
+
   private class Captured(val method: String, val uri: String, val headers: Map<String, List<String>>, val body: String) {
     fun header(name: String): String? = headers.entries.firstOrNull { it.key.equals(name, true) }?.value?.firstOrNull()
   }
 
-  private class Reply(val code: Int, val body: String, val location: String?, val beforeReply: () -> Unit)
+  private class Reply(
+    val code: Int, val body: String, val location: String?, val retryAfter: String?, val beforeReply: () -> Unit,
+  )
 
   private class Fixture {
     private val replies = LinkedBlockingQueue<Reply>()
@@ -653,9 +774,10 @@ class EmbyHttpNetworkTest {
         exchange.use {
           requests.add(Captured(exchange.requestMethod, exchange.requestURI.toASCIIString(),
             exchange.requestHeaders.mapValues { it.value.toList() }, exchange.requestBody.readBytes().toString(Charsets.UTF_8)))
-          val reply = replies.poll() ?: Reply(400, "Unexpected fixture request", null, {})
+          val reply = replies.poll() ?: Reply(400, "Unexpected fixture request", null, null, {})
           reply.beforeReply()
           reply.location?.let { exchange.responseHeaders.add("Location", it) }
+          reply.retryAfter?.let { exchange.responseHeaders.add("Retry-After", it) }
           exchange.responseHeaders.add("Content-Type", "application/json; charset=UTF-8")
           val bytes = reply.body.toByteArray(Charsets.UTF_8)
           if (reply.code == 204) exchange.sendResponseHeaders(reply.code, -1)
@@ -669,8 +791,14 @@ class EmbyHttpNetworkTest {
     }
 
     fun url(host: String = "127.0.0.1", path: String = "/emby") = "http://$host:${http.address.port}$path"
-    fun enqueue(code: Int = 200, body: String = "{}", location: String? = null, beforeReply: () -> Unit = {}) {
-      replies.add(Reply(code, body, location, beforeReply))
+    fun enqueue(
+      code: Int = 200,
+      body: String = "{}",
+      location: String? = null,
+      retryAfter: String? = null,
+      beforeReply: () -> Unit = {},
+    ) {
+      replies.add(Reply(code, body, location, retryAfter, beforeReply))
     }
     fun take(): Captured = requests.poll(5, TimeUnit.SECONDS) ?: throw AssertionError("Expected a local HTTP request")
     fun hasRequest(): Boolean = requests.isNotEmpty()

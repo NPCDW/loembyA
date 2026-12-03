@@ -31,13 +31,24 @@ class LoopbackSubtitleCache internal constructor(
 
   fun fileForUrl(url: String): File = File(directory, "${digest(url)}.ass")
 
+  internal fun fileForUrl(server: EmbyServer, url: String): File = if (!server.isJellyfin) {
+    fileForUrl(url)
+  } else {
+    // DeliveryUrl can be identical across servers or accounts. Do not use Emby's URL-only cache key.
+    val binding = listOf(
+      server.serverType.name, server.sourceKey, server.sourceRevision.toString(), server.remoteId, server.id.toString(),
+      server.baseUrl, server.userId, url,
+    )
+    fileForUrl(binding.joinToString("") { "${it.length}:$it" })
+  }
+
   fun precache(
     scope: CoroutineScope, server: EmbyServer, url: String, invalidCerts: Boolean = false,
     onFailure: (Throwable) -> Unit = {},
   ): Job? = synchronized(lock) {
-    val target = fileForUrl(url)
+    val target = fileForUrl(server, url)
     if (target.isFile) return@synchronized null
-    active[url]?.let { return@synchronized it }
+    active[target.name]?.let { return@synchronized it }
     scope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
       val temporary = File(directory, "${target.name}.tmp")
       try {
@@ -62,9 +73,9 @@ class LoopbackSubtitleCache internal constructor(
         onFailure(failure)
       } finally {
         temporary.delete()
-        synchronized(lock) { active.remove(url) }
+        synchronized(lock) { active.remove(target.name) }
       }
-    }.also { active[url] = it; it.start() }
+    }.also { active[target.name] = it; it.start() }
   }
 
   /** Cancel writers before deleting their .tmp files. Automatic cleanup never touches active writes. */
@@ -89,7 +100,7 @@ class LoopbackSubtitleCache internal constructor(
       val days = configuration.storedDays
       require(days in 0..4294967295L) { "Invalid subtitleStoredDays" }
       val cutoff = nowMillis - Math.multiplyExact(days, CLEAN_PERIOD_MILLIS)
-      val writing = active.keys.map { fileForUrl(it).name }.toSet()
+      val writing = active.keys.toSet()
       fun cleanDirectory(dir: File) {
         for (file in dir.listFiles().orEmpty()) {
           if (file.isDirectory) { cleanDirectory(file); continue }

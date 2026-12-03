@@ -1,6 +1,7 @@
 package app.marlboroadvance.mpvex.domain.postgres
 
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
+import app.marlboroadvance.mpvex.domain.emby.EmbyServerType
 import app.marlboroadvance.mpvex.domain.emby.ReverseProxyRoute
 import java.security.MessageDigest
 import java.math.BigDecimal
@@ -176,6 +177,7 @@ internal data class SharedServerRaw(
   val iconUrl: String,
   val lineId: String,
   val reverseProxyId: String,
+  val serverType: EmbyServerType = EmbyServerType.EMBY,
 ) {
   override fun toString(): String = "SharedServerRaw(id=[redacted], configuration=[redacted], credentials=[redacted])"
 }
@@ -315,10 +317,12 @@ class PlaybackConfigurationRepository(
           }
         }.toMap()
       }
+      val hasServerTypeColumn = PostgresEmbyStore(connection, session::track).hasServerTypeColumn
+      val serverTypeProjection = if (hasServerTypeColumn) ", server_type" else ""
       val servers = query(
         "SELECT id, create_time, base_url, username, password, server_name, auth_token, user_id, client, device, " +
-          "device_id, client_version, user_agent, order_by, disabled, icon_url, line_id, reverse_proxy_id " +
-          "FROM emby_server ORDER BY order_by, create_time, id",
+          "device_id, client_version, user_agent, order_by, disabled, icon_url, line_id, reverse_proxy_id" +
+          "$serverTypeProjection FROM emby_server ORDER BY order_by, create_time, id",
       ) { rows ->
         buildList {
           val ids = mutableSetOf<String>()
@@ -345,6 +349,9 @@ class PlaybackConfigurationRepository(
               iconUrl = rows.string("icon_url"),
               lineId = rows.string("line_id"),
               reverseProxyId = rows.requiredString("reverse_proxy_id"),
+              serverType = EmbyServerType.fromSharedValue(
+                if (hasServerTypeColumn) rows.getString("server_type") else null,
+              ),
             ))
           }
         }
@@ -394,7 +401,8 @@ class PlaybackConfigurationRepository(
     raw: SharedConfigurationRawSnapshot,
   ): Boolean {
     val shared = server.sharedRoute ?: server.route
-    val matches = server.remoteId == row.id && shared.baseUrl == row.baseUrl.trimEnd('/') &&
+    val matches = server.remoteId == row.id && server.serverType == row.serverType &&
+      shared.baseUrl == row.baseUrl.trimEnd('/') &&
       server.username == row.username && server.password == row.password &&
       server.client == row.client && server.device == row.device && server.deviceId == row.deviceId &&
       server.clientVersion == row.clientVersion && server.userAgent == row.userAgent &&
@@ -477,8 +485,8 @@ private fun parsePlaybackConfiguration(
     routeRevision = routeRevision,
     serverBindingFingerprint = raw.servers.singleOrNull { it.id == serverUuid }?.let { row ->
       runtimeFingerprint(
-        row.baseUrl, row.username, row.password, row.client, row.device, row.deviceId, row.clientVersion,
-        row.userAgent, row.reverseProxyId, raw.reverseProxies[row.reverseProxyId]?.url.orEmpty(),
+        row.serverType.name, row.baseUrl, row.username, row.password, row.client, row.device, row.deviceId,
+        row.clientVersion, row.userAgent, row.reverseProxyId, raw.reverseProxies[row.reverseProxyId]?.url.orEmpty(),
       )
     }.orEmpty(),
   )

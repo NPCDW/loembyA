@@ -6,6 +6,8 @@ import app.marlboroadvance.mpvex.domain.emby.EmbyClient
 import app.marlboroadvance.mpvex.domain.emby.EmbyItem
 import app.marlboroadvance.mpvex.domain.emby.EmbyLog
 import app.marlboroadvance.mpvex.domain.emby.EmbyRepository
+import app.marlboroadvance.mpvex.domain.emby.EmbyServer
+import app.marlboroadvance.mpvex.domain.emby.EmbyUserRoutes
 import app.marlboroadvance.mpvex.domain.emby.primaryImageRef
 import app.marlboroadvance.mpvex.domain.emby.playback.LoembyMediaSelection
 import app.marlboroadvance.mpvex.domain.emby.playback.LoopbackHttpPool
@@ -14,6 +16,7 @@ import app.marlboroadvance.mpvex.domain.emby.playback.PlaybackScrobbleSession
 import app.marlboroadvance.mpvex.domain.emby.playback.PlaybackScrobbler
 import app.marlboroadvance.mpvex.domain.emby.playback.PlaybackSpec
 import app.marlboroadvance.mpvex.domain.emby.playback.ResolvedPlayback
+import app.marlboroadvance.mpvex.domain.emby.playback.jellyfinPlaybackEndpoint
 import app.marlboroadvance.mpvex.domain.postgres.PostgresAutomaticPlaybackWriter
 import java.io.IOException
 import java.math.BigDecimal
@@ -259,11 +262,9 @@ class LoembyPlaybackCoordinator internal constructor(
           titleMap["$key:$ordinal"] = stream.DisplayTitle.orEmpty()
           if (stream.IsExternal != true) continue
           val url = when (type) {
-            "Audio" -> backend.audio(
-              resolved, LoembyMediaSelection.audioStreamPath(resolved.spec.itemId, resolved.source, stream),
-            )
+            "Audio" -> backend.audio(resolved, LoembyMediaSelection.externalAudioUrl(resolved, stream) ?: continue)
             "Subtitle" -> backend.subtitle(
-              resolved, LoembyMediaSelection.subtitleStreamPath(resolved.spec.itemId, resolved.source, stream),
+              resolved, LoembyMediaSelection.externalSubtitleUrl(resolved.spec, resolved.source, stream) ?: continue,
             )
             else -> continue
           }
@@ -692,6 +693,51 @@ internal interface LoembyPlaybackBackend {
 
 internal class LoembyItemResponseException(val status: Int) : IOException("Emby item response $status")
 
+internal suspend fun readLoopbackPlaybackItem(
+  http: LoopbackHttpPool, bound: EmbyServer, id: String, dangerAcceptInvalidCerts: Boolean,
+): EmbyItem {
+  val url = if (bound.isJellyfin) {
+    LoopbackPlaybackServer.initialUrl(bound, EmbyUserRoutes.item(bound, id).originalUrl(bound))
+  } else (bound.effectiveBaseUrl + "/Users/${bound.userId}/Items/$id").toHttpUrl().toString()
+  return http.execute(server = bound, url = url, dangerAcceptInvalidCerts = dangerAcceptInvalidCerts).use { response ->
+    if (!response.isSuccessful) throw LoembyItemResponseException(response.code)
+    EmbyClient.decodeResponseJson<EmbyItem>(response.body.string()).also {
+      if (bound.isJellyfin && it.Id != id) throw IOException("Jellyfin item identity mismatch")
+    }
+  }
+}
+
+internal suspend fun reportLoopbackPlaybackSession(
+  http: LoopbackHttpPool, bound: EmbyServer, resolved: ResolvedPlayback, kind: String, ticks: Long,
+) {
+  val action = when (kind) { "start" -> null; "progress" -> "Progress"; else -> "Stopped" }
+  val sourceId = resolved.source.Id.orEmpty()
+  val sessionId = resolved.info.PlaySessionId
+  val body = buildJsonObject {
+    put("ItemId", resolved.spec.itemId)
+    if (!bound.isJellyfin || sourceId.isNotBlank()) put("MediaSourceId", sourceId)
+    if (!bound.isJellyfin || action != "Stopped") put("PlayMethod", "DirectStream")
+    if (!bound.isJellyfin || sessionId.isNotBlank()) put("PlaySessionId", sessionId)
+    put("PositionTicks", ticks)
+  }
+  val url = if (bound.isJellyfin) {
+    val segments = listOfNotNull("Sessions", "Playing", action).toTypedArray()
+    LoopbackPlaybackServer.initialUrl(bound, jellyfinPlaybackEndpoint(bound, *segments).toString())
+  } else {
+    val path = action?.let { "/$it" }.orEmpty()
+    val builder = (resolved.spec.server.effectiveBaseUrl + "/Sessions/Playing$path").toHttpUrl().newBuilder()
+    body.forEach { (key, value) -> builder.addQueryParameter(key, value.jsonPrimitive.content) }
+    builder.build().toString()
+  }
+  http.execute(
+    server = bound, url = url, method = "POST", body = body.toString(),
+    dangerAcceptInvalidCerts = resolved.config.dangerAcceptInvalidCertificates,
+    retry = !bound.isJellyfin,
+    redirectPolicy = if (bound.isJellyfin) LoopbackHttpPool.RedirectPolicy.NONE
+    else LoopbackHttpPool.RedirectPolicy.EXISTING,
+  ).use { response -> check(response.isSuccessful) { "Emby playback response ${response.code}" } }
+}
+
 internal class AndroidLoembyPlaybackBackend(
   private val server: LoopbackPlaybackServer,
   private val repository: EmbyRepository,
@@ -709,14 +755,8 @@ internal class AndroidLoembyPlaybackBackend(
 
   private suspend fun readItem(resolved: ResolvedPlayback, id: String): EmbyItem = withContext(Dispatchers.IO) {
     val bound = repository.sessionServer(resolved.spec.server)
-    val url = (bound.effectiveBaseUrl + "/Users/${bound.userId}/Items/$id").toHttpUrl()
-    server.http.execute(
-      server = bound, url = url.toString(),
-      dangerAcceptInvalidCerts = resolved.config.dangerAcceptInvalidCertificates,
-    ).use { response ->
-      if (!response.isSuccessful) throw LoembyItemResponseException(response.code)
-      enrichPlaybackItem(EmbyClient.decodeResponseJson<EmbyItem>(response.body.string()), resolved.spec)
-    }
+    val item = readLoopbackPlaybackItem(server.http, bound, id, resolved.config.dangerAcceptInvalidCertificates)
+    enrichPlaybackItem(item, resolved.spec)
   }
   private fun enrichPlaybackItem(item: EmbyItem, spec: PlaybackSpec): EmbyItem {
     if (item.Id != spec.itemId) return item
@@ -743,24 +783,9 @@ internal class AndroidLoembyPlaybackBackend(
   override suspend fun started(resolved: ResolvedPlayback, item: EmbyItem) = writer.started(resolved.spec.server, item)
   override suspend fun stopped(resolved: ResolvedPlayback, item: EmbyItem, seconds: Long) = writer.stopped(resolved.spec.server, item, seconds)
 
-  override suspend fun report(resolved: ResolvedPlayback, kind: String, ticks: Long) {
-    val path = when (kind) { "start" -> ""; "progress" -> "/Progress"; else -> "/Stopped" }
-    val body = buildJsonObject {
-      put("ItemId", resolved.spec.itemId)
-      put("MediaSourceId", resolved.source.Id.orEmpty())
-      put("PlayMethod", "DirectStream")
-      put("PlaySessionId", resolved.info.PlaySessionId)
-      put("PositionTicks", ticks)
-    }
-    val url = (resolved.spec.server.effectiveBaseUrl + "/Sessions/Playing$path").toHttpUrl().newBuilder()
-    body.forEach { (key, value) -> url.addQueryParameter(key, value.jsonPrimitive.content) }
-    withContext(Dispatchers.IO) {
-      server.http.execute(
-        server = repository.sessionServer(resolved.spec.server), url = url.build().toString(), method = "POST",
-        body = body.toString(), kind = LoopbackHttpPool.Kind.API,
-        dangerAcceptInvalidCerts = resolved.config.dangerAcceptInvalidCertificates,
-      ).use { response -> check(response.isSuccessful) { "Emby playback response ${response.code}" } }
-    }
+  override suspend fun report(resolved: ResolvedPlayback, kind: String, ticks: Long) = withContext(Dispatchers.IO) {
+    val bound = repository.sessionServer(resolved.spec.server)
+    reportLoopbackPlaybackSession(server.http, bound, resolved, kind, ticks)
   }
 
   override suspend fun audio(resolved: ResolvedPlayback, upstream: String): String = server.registerStream(resolved.spec.server, upstream, "audio")

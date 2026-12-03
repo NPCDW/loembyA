@@ -1,5 +1,15 @@
 package app.marlboroadvance.mpvex.domain.emby
 
+enum class EmbyServerType {
+  EMBY,
+  JELLYFIN,
+  ;
+
+  companion object {
+    fun fromSharedValue(value: String?): EmbyServerType = if (value == "Jellyfin") JELLYFIN else EMBY
+  }
+}
+
 /** Shared PostgreSQL configuration. [id] is a device-local positive identity, never a remote UUID. */
 data class EmbyServer(
   val id: Long = 0,
@@ -44,6 +54,7 @@ data class EmbyServer(
   val sharedRoute: EmbyServerRoute? = null,
   /** Process-local revision of the effective connection, independent of the PostgreSQL source. */
   val routeRevision: Long = 0,
+  val serverType: EmbyServerType = EmbyServerType.EMBY,
 ) {
   val baseUrl: String
     get() = (routeSelection.lineId?.let { id -> lines.firstOrNull { it.id == id }?.baseUrl.orEmpty() }
@@ -61,6 +72,7 @@ data class EmbyServer(
       return "${url.scheme}://${url.rawAuthority}"
     }
 
+  val isJellyfin: Boolean get() = serverType == EmbyServerType.JELLYFIN
   val isLoggedIn: Boolean get() = apiToken.isNotEmpty() && userId.isNotEmpty()
   val authIdentity: EmbyAuthIdentity get() = EmbyAuthIdentity(client, device, deviceId, clientVersion, userAgent)
   val currentLineName: String get() = lines.firstOrNull { it.id == lineId }?.name.orEmpty()

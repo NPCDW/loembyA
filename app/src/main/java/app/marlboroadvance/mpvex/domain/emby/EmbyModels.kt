@@ -549,6 +549,7 @@ data class EmbyMediaStream(
   val IsForced: Boolean? = null,
   val DisplayLanguage: String? = null,
   val Title: String? = null,
+  val DeliveryUrl: String? = null,
 )
 
 @Serializable

@@ -4,7 +4,9 @@ import app.marlboroadvance.mpvex.domain.emby.EmbyItem
 import app.marlboroadvance.mpvex.domain.emby.EmbyMediaSource
 import app.marlboroadvance.mpvex.domain.emby.EmbyMediaStream
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
+import app.marlboroadvance.mpvex.domain.emby.EmbyServerType
 import app.marlboroadvance.mpvex.domain.emby.displayTitle
+import app.marlboroadvance.mpvex.domain.emby.playback.LoopbackHttpPool
 import app.marlboroadvance.mpvex.domain.emby.playback.LoopbackPlaybackInfo
 import app.marlboroadvance.mpvex.domain.emby.playback.PlaybackDetailOrigin
 import app.marlboroadvance.mpvex.domain.emby.playback.PlaybackScrobbleSession
@@ -13,6 +15,9 @@ import app.marlboroadvance.mpvex.domain.emby.playback.ResolvedPlayback
 import app.marlboroadvance.mpvex.domain.postgres.PlaybackConfiguration
 import app.marlboroadvance.mpvex.domain.postgres.PostgresSourceToken
 import app.marlboroadvance.mpvex.domain.postgres.playbackConfigurationForTest
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -24,6 +29,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -54,6 +61,75 @@ class LoembyPlaybackCoordinatorTest {
     ))
     assertEquals(10L * 1024 * 1024, configured.cache.forward.bytesFor(8_000_000L))
     assertEquals(200L * 1024 * 1024, configured.cache.backward.bytesFor(null))
+  }
+
+  @Test fun jellyfinItemHydrationAndReportsUseTheBoundReverseRouteWithoutWriteReplay() = runBlocking {
+    val gateway = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    val pool = LoopbackHttpPool()
+    val server = EmbyServer(
+      name = "Jellyfin", host = "media.example", username = "", password = "", userId = "user+id",
+      configuredBaseUrl = "https://media.example/jellyfin", serverType = EmbyServerType.JELLYFIN,
+      reverseProxyId = "gateway", reverseProxyUrl = "http://127.0.0.1:${gateway.address.port}/proxy",
+    )
+    val requests = CopyOnWriteArrayList<Triple<String, String, String>>()
+    val base = "/proxy/https://media.example/jellyfin"
+    gateway.createContext("$base/") { call ->
+      val path = call.requestURI.rawPath.removePrefix(base)
+      requests.add(Triple(call.requestMethod, call.requestURI.toString(), call.requestBody.bufferedReader().readText()))
+      val body = when (path) {
+        "/Items/item%2Fone" -> """{"Id":"item/one","Type":"Episode","Name":"Episode"}""".toByteArray()
+        "/Items/series" -> """{"Id":"series","Type":"Series","Name":"Series"}""".toByteArray()
+        else -> ByteArray(0)
+      }
+      val status = when (path) {
+        "/Items/item%2Fone", "/Items/series" -> 200
+        "/Sessions/Playing" -> 204
+        "/Sessions/Playing/Progress" -> {
+          call.responseHeaders.add("Retry-After", "0")
+          503
+        }
+        "/Sessions/Playing/Stopped" -> {
+          call.responseHeaders.add("Location", "${server.effectiveBaseUrl}/replay")
+          307
+        }
+        else -> 404
+      }
+      call.sendResponseHeaders(status, if (body.isEmpty()) -1 else body.size.toLong())
+      call.responseBody.use { it.write(body) }
+    }
+    gateway.start()
+    try {
+      val source = EmbyMediaSource(Id = "source")
+      val resolved = ResolvedPlayback(
+        "local", 0, PlaybackSpec(server, "item/one"), source,
+        LoopbackPlaybackInfo(listOf(source), "session"), 0, "", playbackConfigurationForTest(),
+      )
+      assertEquals("Episode", readLoopbackPlaybackItem(pool, server, "item/one", false).Name)
+      assertEquals("Series", readLoopbackPlaybackItem(pool, server, "series", false).Name)
+      reportLoopbackPlaybackSession(pool, server, resolved, "start", 123)
+      val missingIds = resolved.copy(info = LoopbackPlaybackInfo(), source = EmbyMediaSource())
+      assertTrue(runCatching { reportLoopbackPlaybackSession(pool, server, missingIds, "progress", 456) }.isFailure)
+      assertTrue(runCatching { reportLoopbackPlaybackSession(pool, server, missingIds, "stop", 789) }.isFailure)
+      assertEquals(listOf(
+        "GET" to "$base/Items/item%2Fone?userId=user%2Bid",
+        "GET" to "$base/Items/series?userId=user%2Bid",
+        "POST" to "$base/Sessions/Playing",
+        "POST" to "$base/Sessions/Playing/Progress",
+        "POST" to "$base/Sessions/Playing/Stopped",
+      ), requests.map { it.first to it.second })
+      val expectedBodies = listOf(
+        """{"ItemId":"item/one","PositionTicks":123,"MediaSourceId":"source","PlaySessionId":"session",
+          "PlayMethod":"DirectStream"}""",
+        """{"ItemId":"item/one","PositionTicks":456,"PlayMethod":"DirectStream"}""",
+        """{"ItemId":"item/one","PositionTicks":789}""",
+      )
+      assertEquals(
+        expectedBodies.map { Json.parseToJsonElement(it) },
+        requests.drop(2).map { Json.parseToJsonElement(it.third) },
+      )
+    } finally {
+      pool.close(); gateway.stop(0)
+    }
   }
 
   @Test fun cacheBudgetsControlStreamingHorizonAndFallbackWithoutShortTimeCaps() = runTest(dispatcher) {

@@ -1,10 +1,16 @@
 package app.marlboroadvance.mpvex.domain.postgres
 
+import android.app.Application
 import app.marlboroadvance.mpvex.database.repository.EmbyServerLoadState
 import app.marlboroadvance.mpvex.database.repository.EmbyServerRepository
 import app.marlboroadvance.mpvex.database.repository.InMemoryEmbyRoutePreferences
+import app.marlboroadvance.mpvex.domain.emby.EmbyAuthResult
+import app.marlboroadvance.mpvex.domain.emby.EmbyHttp
+import app.marlboroadvance.mpvex.domain.emby.EmbyRepository
 import app.marlboroadvance.mpvex.domain.emby.EmbyRouteSelection
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
+import app.marlboroadvance.mpvex.domain.emby.EmbyServerType
+import app.marlboroadvance.mpvex.domain.emby.EmbyUserDto
 import java.lang.reflect.Proxy
 import java.sql.Connection
 import java.sql.PreparedStatement
@@ -24,7 +30,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Android-free prepared-SQL and source-isolation regression tests; never connects to a database. */
+/** JVM prepared-SQL and source-isolation regression tests; never connects to a database. */
 class PostgresEmbyBackendTest {
   private val config = PostgresConfig("db.example", database = "emby", username = "user", password = "private")
 
@@ -80,6 +86,28 @@ class PostgresEmbyBackendTest {
     assertEquals("", legacy.getByRemoteId(server.remoteId, "source")?.iconUrl)
     assertTrue(fixture.sql.all { it.startsWith("SELECT ") })
     assertEquals(0, fixture.commits)
+  }
+
+  @Test fun `server type projection is optional and only exact Jellyfin selects its protocol`() {
+    val legacy = Fixture()
+    val legacyStore = PostgresEmbyStore(legacy.connection)
+    val legacyRow = legacyStore.getAll("source").single()
+    assertEquals(EmbyServerType.EMBY, legacyRow.serverType)
+    assertFalse(legacyRow.isJellyfin)
+    assertEquals(legacyRow, legacyStore.getByRemoteId(legacyRow.remoteId, "source"))
+    assertFalse(legacy.dataQueries().any { it.contains("server_type") })
+
+    for (value in listOf(null, "", "Emby", "jellyfin", "JELLYFIN", "Jellyfin ", "Other", "Jellyfin")) {
+      val current = Fixture()
+      current.row["server_type"] = value
+      val store = PostgresEmbyStore(current.connection)
+      val row = store.getAll("source").single()
+      val jellyfin = value == "Jellyfin"
+      assertEquals(if (jellyfin) EmbyServerType.JELLYFIN else EmbyServerType.EMBY, row.serverType)
+      assertEquals(jellyfin, row.isJellyfin)
+      assertEquals(row, store.getByRemoteId(row.remoteId, "source"))
+      assertEquals(2, current.dataQueries().count { it.contains("server_type FROM emby_server") })
+    }
   }
 
   @Test fun `missing optional reverse proxy column is compatible but required columns fail`() {
@@ -218,6 +246,53 @@ class PostgresEmbyBackendTest {
     val missingReverse = PostgresEmbyStore(fixture.connection).getAll("source").single()
     assertTrue(missingReverse.connectionError!!.contains("反向代理引用不存在"))
     assertEquals(fixture.row["base_url"], missingReverse.baseUrl)
+  }
+
+  @Test fun `same row protocol switch advances route revision and drops only the session overlay`() = runBlocking {
+    val fixture = Fixture()
+    fixture.row["server_type"] = "Emby"
+    val executor = JdbcPostgresExecutor(Storage(config), PostgresConnectionFactory { _, _ -> fixture.connection })
+    val scope = CoroutineScope(SupervisorJob() + QueueDispatcher())
+    val rows = EmbyServerRepository(executor, IdentityMap(), scope)
+    val loginToken = UUID.randomUUID().toString()
+    val sessions = EmbyRepository(rows, Application(), scope) { server, _, _ ->
+      EmbyAuthResult(AccessToken = loginToken, User = EmbyUserDto(Id = server.userId))
+    }
+    try {
+      val emby = rows.getAll().single()
+      val source = PostgresSourceToken(emby.sourceKey, emby.sourceRevision)
+      assertTrue(rows.isCurrentRoute(source, emby.remoteId, emby.routeRevision))
+      assertEquals(loginToken, sessions.relogin(emby).apiToken)
+      fixture.row["server_type"] = "unknown"
+      assertEquals(emby.routeRevision, rows.getAll().single().routeRevision)
+      assertEquals(loginToken, sessions.sessionServer(emby).apiToken)
+
+      fixture.row["server_type"] = "Jellyfin"
+      val jellyfin = rows.getAll().single()
+      assertTrue(jellyfin.isJellyfin)
+      assertEquals(emby.id, jellyfin.id)
+      assertEquals(emby.remoteId, jellyfin.remoteId)
+      assertEquals(source, PostgresSourceToken(jellyfin.sourceKey, jellyfin.sourceRevision))
+      assertEquals(emby.route, jellyfin.route)
+      assertTrue(jellyfin.routeRevision > emby.routeRevision)
+      assertFalse(rows.isCurrentRoute(source, emby.remoteId, emby.routeRevision))
+      assertTrue(rows.isCurrentRoute(source, jellyfin.remoteId, jellyfin.routeRevision))
+      assertEquals(emby.apiToken, sessions.sessionServer(jellyfin).apiToken)
+      for (stale in listOf(emby, emby.copy(routeRevision = jellyfin.routeRevision))) {
+        val failure = assertThrows(PostgresException::class.java) { sessions.sessionServer(stale) }
+        assertEquals(PostgresFailure.SOURCE_CHANGED, failure.reason)
+      }
+
+      fixture.row["server_type"] = "Emby"
+      val restored = rows.getAll().single()
+      assertTrue(restored.routeRevision > jellyfin.routeRevision)
+      assertEquals(emby.id, restored.id)
+      assertEquals(emby.apiToken, sessions.sessionServer(restored).apiToken)
+      assertEquals(0, fixture.commits)
+    } finally {
+      EmbyHttp.resetSessionSourceForTests()
+      scope.cancel()
+    }
   }
 
   @Test fun `android choices refresh by ID and fall back separately without shared writes`() = runBlocking {
@@ -379,7 +454,11 @@ class PostgresEmbyBackendTest {
               sql.contains("emby_line") -> results(lineColumns, lines)
               sql.contains("reverse_proxy_server") -> results(listOf("id", "name", "url"), proxies)
               sql.contains("LIMIT 0") -> results(row.keys.toList(), emptyList())
-              sql.contains("FROM emby_server") -> results(SERVER_COLUMNS, listOf(row))
+              sql.contains("FROM emby_server") -> {
+                val columns = sql.removePrefix("SELECT ").substringBefore(" FROM ").split(", ")
+                check(row.keys.containsAll(columns)) { "Server projection contains an absent column" }
+                results(columns, listOf(row))
+              }
               else -> error("Unexpected query: $sql")
             }
           }
@@ -399,7 +478,10 @@ class PostgresEmbyBackendTest {
       return proxy(ResultSet::class.java) { name, args -> when (name) {
         "next" -> { index++; index < data.size }
         "getMetaData" -> metadata
-        "getString" -> data[index][args!![0] as String] as String?
+        "getString" -> (args!![0] as String).let { column ->
+          check(column in columns) { "Server column was not projected" }
+          data[index][column] as String?
+        }
         "getInt" -> data[index][args!![0] as String] as? Int ?: 0
         "getTimestamp" -> data[index][args!![0] as String] as Timestamp?
         "close" -> null

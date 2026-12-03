@@ -51,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -117,6 +118,7 @@ fun EmbyFavoritesScreen(onBackToServers: (() -> Unit)? = null) {
     factory = EmbyViewModel.factory(context.applicationContext as Application),
   )
   val server by viewModel.currentServer.collectAsState()
+  val serverOwner = remember(server) { server?.let(EmbyBrowseCache::owner) }
   CompositionLocalProvider(LocalEmbyImageServer provides server) {
   val scope = rememberCoroutineScope()
 
@@ -135,21 +137,21 @@ fun EmbyFavoritesScreen(onBackToServers: (() -> Unit)? = null) {
   }
 
   // ── 各 tab 各自的数据 ──
-  // 影片走 [PagedList]（分页）；其余三个 tab 一次拉全量，沿用同一套 list 缓存，按 server.id 区分。
+  // 影片走 [PagedList]（分页）；其余三个 tab 一次拉全量，按连接身份隔离结果和缓存。
   // ⚠️⚠️ 这三份列表必须整体替换（`value = 新 list`），不能用 mutableStateListOf 就地改 ——
   // 原因见下方 filteredItems 处：SnapshotStateList 实例永远不变，当 remember 的 key 等于没有 key。
-  var actorItems by remember { mutableStateOf<List<EmbyItem>>(emptyList()) }
-  val actorCache = remember { mutableStateOf<Pair<Long, List<EmbyItem>>?>(null) }
-  var genreItems by remember { mutableStateOf<List<EmbyItem>>(emptyList()) }
-  val genreCache = remember { mutableStateOf<Pair<Long, List<EmbyItem>>?>(null) }
-  var studioItems by remember { mutableStateOf<List<EmbyItem>>(emptyList()) }
-  val studioCache = remember { mutableStateOf<Pair<Long, List<EmbyItem>>?>(null) }
-  /** 影片 tab 的分页缓存：serverId → 已加载页数（0 = 没加载过） */
-  val movieCache = remember { mutableStateOf<Pair<Long, Int>?>(null) }
+  var actorItems by remember(serverOwner) { mutableStateOf<List<EmbyItem>>(emptyList()) }
+  val actorCache = remember(serverOwner) { mutableStateOf<Pair<String, List<EmbyItem>>?>(null) }
+  var genreItems by remember(serverOwner) { mutableStateOf<List<EmbyItem>>(emptyList()) }
+  val genreCache = remember(serverOwner) { mutableStateOf<Pair<String, List<EmbyItem>>?>(null) }
+  var studioItems by remember(serverOwner) { mutableStateOf<List<EmbyItem>>(emptyList()) }
+  val studioCache = remember(serverOwner) { mutableStateOf<Pair<String, List<EmbyItem>>?>(null) }
+  /** 影片 tab 的分页缓存：连接身份 → 已加载页数（0 = 没加载过） */
+  val movieCache = remember(serverOwner) { mutableStateOf<Pair<String, Int>?>(null) }
   /** 上次成功拉取时用的排序口径（[sortKey]）。与缓存里的顺序不一致 ⇒ 缓存作废 */
-  var movieCacheSortKey by remember { mutableStateOf<String?>(null) }
-  var isLoading by remember { mutableStateOf(true) }
-  var error by remember { mutableStateOf<String?>(null) }
+  var movieCacheSortKey by remember(serverOwner) { mutableStateOf<String?>(null) }
+  var isLoading by remember(serverOwner) { mutableStateOf(true) }
+  var error by remember(serverOwner) { mutableStateOf<String?>(null) }
 
   /** 收藏影片的分页状态；筛选不同即使用不同快照，旧请求不会写进当前列表。 */
   val fallbackMoviePage = remember { PagedList<EmbyItem>(MOVIE_PAGE_SIZE, keyOf = { it.Id ?: it.Name ?: "" }) }
@@ -246,11 +248,12 @@ fun EmbyFavoritesScreen(onBackToServers: (() -> Unit)? = null) {
     // 只有本服务器、且**同排序口径**已拉过至少一页才跳过请求（切 tab 回来不再发一次）。
     // ⚠️ 少了 sortKey 的判断，换排序后切回影片 tab 会命中旧缓存 ——
     // 服务端按旧口径切的分页 + 新排序本地排一遍，又回到「排序像没生效」的老毛病。
+    val owner = EmbyBrowseCache.owner(current)
     val cached = movieCache.value
     if (
       !force &&
         cached != null &&
-        cached.first == current.id &&
+        cached.first == owner &&
         activeMoviePage.items.isNotEmpty() &&
         movieCacheSortKey == sortKey
     ) {
@@ -265,7 +268,7 @@ fun EmbyFavoritesScreen(onBackToServers: (() -> Unit)? = null) {
       return
     }
     error = null
-    movieCache.value = current.id to 1
+    movieCache.value = owner to 1
     movieCacheSortKey = sortKey
   }
 
@@ -279,28 +282,31 @@ fun EmbyFavoritesScreen(onBackToServers: (() -> Unit)? = null) {
     runCatching { activeMoviePage.loadMore(activeMoviePageLoader(current)) }
       .onFailure { error = it.message ?: "加载更多失败" }
     if (activeMoviePage.items.size > before) {
-      movieCache.value = current.id to ((movieCache.value?.second ?: 0) + 1)
+      val owner = EmbyBrowseCache.owner(current)
+      val loadedPages = movieCache.value?.takeIf { it.first == owner }?.second ?: 0
+      movieCache.value = owner to (loadedPages + 1)
     }
   }
 
   /**
    * 「一次性拉全量」类 tab（演员 / 类型 / 工作室）的通用加载器：命中缓存则直接摊平，
-   * 否则请求一次、按 server.id 落缓存并灌进列表。
+   * 否则请求一次、按连接身份落缓存并灌进列表。
    *
-   * @param cache  该 tab 的页内缓存（serverId → 名单）
+   * @param cache  该 tab 的页内缓存（连接身份 → 名单）
    * @param target 列表赋值器（必须整体替换，理由见其声明处）
    * @param fetch  真正发请求的挂起函数
    */
   suspend fun loadAll(
     current: app.marlboroadvance.mpvex.domain.emby.EmbyServer,
     force: Boolean,
-    cache: androidx.compose.runtime.MutableState<Pair<Long, List<EmbyItem>>?>,
+    cache: androidx.compose.runtime.MutableState<Pair<String, List<EmbyItem>>?>,
     target: (List<EmbyItem>) -> Unit,
     failureMessage: String,
     fetch: suspend () -> List<EmbyItem>,
   ) {
+    val owner = EmbyBrowseCache.owner(current)
     val cached = cache.value
-    if (!force && cached != null && cached.first == current.id) {
+    if (!force && cached != null && cached.first == owner) {
       target(cached.second)
       return
     }
@@ -308,7 +314,7 @@ fun EmbyFavoritesScreen(onBackToServers: (() -> Unit)? = null) {
       .onSuccess { list ->
         // 按同一 key 口径去重，防网格崩溃
         val deduped = list.distinctBy { it.Id ?: it.Name ?: "" }
-        cache.value = current.id to deduped
+        cache.value = owner to deduped
         target(deduped)
       }
       .onFailure { error = it.message ?: failureMessage }
@@ -350,6 +356,8 @@ fun EmbyFavoritesScreen(onBackToServers: (() -> Unit)? = null) {
       isLoading = false
       return
     }
+    // The server may have changed while awaiting it; the new owner starts its own effect and page.
+    if (EmbyBrowseCache.owner(current) != serverOwner) return
     isLoading = true
     error = null
     when (tab) {
@@ -361,7 +369,7 @@ fun EmbyFavoritesScreen(onBackToServers: (() -> Unit)? = null) {
     isLoading = false
   }
 
-  LaunchedEffect(server?.id, tab, mediaFilter) { load(force = false) }
+  LaunchedEffect(serverOwner, tab, mediaFilter) { load(force = false) }
 
   /**
    * 换排序 / 反转方向 → **按新口径重拉首页**。
@@ -373,10 +381,10 @@ fun EmbyFavoritesScreen(onBackToServers: (() -> Unit)? = null) {
    * ⚠️ `appliedSortKey` 初值就是当前口径 ⇒ 首次组合不触发，避免进页面就请求两次。
    */
   var appliedSortKey by remember { mutableStateOf(sortKey) }
-  LaunchedEffect(sortKey, tab, server?.id) {
+  LaunchedEffect(sortKey, tab, serverOwner) {
     if (appliedSortKey == sortKey) return@LaunchedEffect
     appliedSortKey = sortKey
-    val current = server ?: return@LaunchedEffect
+    val current = queryServer ?: return@LaunchedEffect
     if (tab != FavoriteTab.MOVIE) return@LaunchedEffect
     isLoading = true
     loadMovies(current, force = true)
@@ -397,18 +405,20 @@ fun EmbyFavoritesScreen(onBackToServers: (() -> Unit)? = null) {
   )
 
   // 贴近末尾时自动续拉；演员等 tab 不分页，只在 MOVIE 生效。
-  val reachBottomServer = server
+  val reachBottomServer = queryServer
   val gridSource = gridState.pagingSource()
-  activeMoviePage.AutoLoadMore(
-    source = gridSource,
-    enabled = server != null && tab == FavoriteTab.MOVIE && items.isNotEmpty(),
-    loader = { s, l -> activeMoviePageLoader(server!!)(s, l) },
-  )
+  key(serverOwner) {
+    activeMoviePage.AutoLoadMore(
+      source = gridSource,
+      enabled = reachBottomServer != null && tab == FavoriteTab.MOVIE && items.isNotEmpty(),
+      loader = { s, l -> reachBottomServer?.let { activeMoviePageLoader(it)(s, l) } },
+    )
+  }
 
   // ── 搜索时自动补拉后面的页 ──
   // 本地过滤只覆盖已加载的页，不补拉则「第 5 页才有的片名」永远搜不出；
   // 每敲一个字最多补 SEARCH_AUTOFILL_MAX_PAGES 页，避免收藏几千部时跑满流量。
-  LaunchedEffect(searchQuery, tab, reachBottomServer?.id) {
+  LaunchedEffect(searchQuery, tab, serverOwner) {
     val target = reachBottomServer ?: return@LaunchedEffect
     if (tab != FavoriteTab.MOVIE || searchQuery.isBlank()) return@LaunchedEffect
     var guard = 0
