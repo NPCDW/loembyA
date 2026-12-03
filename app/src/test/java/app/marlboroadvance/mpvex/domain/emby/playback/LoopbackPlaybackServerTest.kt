@@ -38,7 +38,7 @@ class LoopbackPlaybackServerTest {
     call.responseBody.use { it.write(body) }
   }
 
-  private class Fixture : AutoCloseable {
+  private class Fixture(apiPath: String = "/emby", reverse: Boolean = false) : AutoCloseable {
     val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     val executor = Executors.newCachedThreadPool()
     val directory = Files.createTempDirectory("loemby-loopback-test").toFile()
@@ -50,11 +50,15 @@ class LoopbackPlaybackServerTest {
     @Volatile var routeRevision = 0L
     val local: LoopbackPlaybackServer
     val origin: String get() = "http://127.0.0.1:${upstream.address.port}"
+    val wireBase = if (reverse) "/gateway/$origin$apiPath" else apiPath
     init {
       upstream.executor = executor
       server = EmbyServer(name = "test", host = "127.0.0.1", port = upstream.address.port,
         username = "account", password = "password", apiToken = "secret", userId = "user",
         remoteId = "uuid", sourceKey = "source", sourceRevision = 1,
+        configuredBaseUrl = "$origin$apiPath",
+        reverseProxyId = if (reverse) "gateway" else "no",
+        reverseProxyUrl = if (reverse) "$origin/gateway" else "",
         client = "client", device = "device", deviceId = "deviceid", clientVersion = "version", userAgent = "agent")
       config = playbackConfigurationForTest(
         source = app.marlboroadvance.mpvex.domain.postgres.PostgresSourceToken("source", 1),
@@ -65,7 +69,7 @@ class LoopbackPlaybackServerTest {
         server
       }, { config })
       payload = """{"PlaySessionId":"session","MediaSources":[{"Id":"media","Name":"1080p","Container":"mkv","DirectStreamUrl":"/video","MediaStreams":[]}]}"""
-      upstream.createContext("/emby/Items/item/PlaybackInfo") {
+      upstream.createContext("$wireBase/Items/item/PlaybackInfo") {
         calls.incrementAndGet(); playbackBody = it.requestBody.bufferedReader().readText()
         Thread.sleep(25)
         val bytes = payload.toByteArray().let { if (playbackEncoding == "zstd") Zstd.compress(it) else it }
@@ -115,6 +119,58 @@ class LoopbackPlaybackServerTest {
       f.local.clearResume(play); assertEquals(0L, f.local.resolvedForUrl(play).spec.positionTicks)
       f.local.release(play); assertTrue(f.local.isLocalPlayUrl(play))
       f.local.resolvedForUrl(play); assertEquals(2, f.calls.get())
+    }
+  }
+
+  @Test fun configuredApiPathIsSharedByPlaybackInfoVideoAndExternalTracks() = runBlocking {
+    for ((apiPath, reverse) in listOf("" to false, "/emby" to false, "/tenant/api" to true)) {
+      Fixture(apiPath, reverse).use { f ->
+        val videoPath = "/Videos/item/selected.mkv"
+        val query = "signature=a%2Fb+z&empty="
+        val fallbackPath = "/Videos/item/stream.mkv"
+        val audioPath = "/Audio/source-item/stream.flac"
+        val subtitlePath = "/Videos/item/media/Subtitles/4/Stream.ass"
+        val subtitleCalls = AtomicInteger()
+        f.upstream.createContext("${f.wireBase}$videoPath") {
+          assertEquals(query, it.requestURI.rawQuery)
+          exchange(200, "video".toByteArray())(it)
+        }
+        f.upstream.createContext("${f.wireBase}$fallbackPath") {
+          assertEquals("Static=true&mediaSourceId=media&playSessionId=session", it.requestURI.rawQuery)
+          exchange(200, "fallback".toByteArray())(it)
+        }
+        f.upstream.createContext("${f.wireBase}$audioPath") {
+          assertEquals("Static=true&AudioStreamIndex=2", it.requestURI.rawQuery)
+          exchange(200, "audio".toByteArray())(it)
+        }
+        f.upstream.createContext("${f.wireBase}$subtitlePath") {
+          subtitleCalls.incrementAndGet()
+          exchange(200, "subtitle".toByteArray())(it)
+        }
+        f.payload = """{"PlaySessionId":"session","MediaSources":[{"Id":"media","ItemId":"source-item",
+          "Container":"mkv","DirectStreamUrl":"$apiPath$videoPath?$query","MediaStreams":[
+          {"Index":2,"Type":"Audio","IsExternal":true},
+          {"Index":4,"Type":"Subtitle","IsExternal":true,"Codec":"ass"}]}]}"""
+        val resolved = f.local.resolvedForUrl(f.local.register(PlaybackSpec(f.server, "item")))
+        get(resolved.videoUrl).use { assertEquals(200, it.code); assertEquals("video", it.body.string()) }
+        val tracks = resolved.source.MediaStreams.orEmpty()
+        val audio = LoembyMediaSelection.audioStreamPath("item", resolved.source, tracks.first())
+        get(f.local.registerStream(f.server, audio, "audio")).use {
+          assertEquals(200, it.code); assertEquals("audio", it.body.string())
+        }
+        val cached = f.local.subtitleCache.fileForUrl("${f.server.effectiveBaseUrl}$subtitlePath")
+        withTimeout(3000) { while (!cached.isFile) delay(10) }
+        val subtitle = LoembyMediaSelection.subtitleStreamPath("item", resolved.source, tracks.last())
+        get(f.local.registerSubtitle(f.server, subtitle)).use {
+          assertEquals(200, it.code); assertEquals("subtitle", it.body.string())
+        }
+        assertEquals(1, subtitleCalls.get())
+
+        f.payload = f.payload.replace("\"DirectStreamUrl\":\"$apiPath$videoPath?$query\",", "")
+        val fallback = f.local.resolvedForUrl(f.local.register(PlaybackSpec(f.server, "item")))
+        get(fallback.videoUrl).use { assertEquals(200, it.code); assertEquals("fallback", it.body.string()) }
+        assertEquals(2, f.calls.get())
+      }
     }
   }
 

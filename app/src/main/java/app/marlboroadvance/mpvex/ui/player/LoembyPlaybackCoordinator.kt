@@ -259,8 +259,12 @@ class LoembyPlaybackCoordinator internal constructor(
           titleMap["$key:$ordinal"] = stream.DisplayTitle.orEmpty()
           if (stream.IsExternal != true) continue
           val url = when (type) {
-            "Audio" -> backend.audio(resolved, LoembyMediaSelection.halfAudioStreamUrl(resolved.spec.itemId, resolved.source, stream))
-            "Subtitle" -> backend.subtitle(resolved, LoembyMediaSelection.halfSubtitleStreamUrl(resolved.spec.itemId, resolved.source, stream))
+            "Audio" -> backend.audio(
+              resolved, LoembyMediaSelection.audioStreamPath(resolved.spec.itemId, resolved.source, stream),
+            )
+            "Subtitle" -> backend.subtitle(
+              resolved, LoembyMediaSelection.subtitleStreamPath(resolved.spec.itemId, resolved.source, stream),
+            )
             else -> continue
           }
           if (!owns(session)) return@launch

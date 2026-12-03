@@ -68,9 +68,19 @@ class PostgresAutomaticPlaybackWriter(
                 return connection.prepareStatement(sql).also { control.statement.set(it); it.queryTimeout = JdbcPostgresIo.QUERY_TIMEOUT_SECONDS }
               }
               // A real server row lock serializes start/stop and concurrent Android writers without schema changes.
-              statement("SELECT id FROM emby_server WHERE id = ? FOR UPDATE").use { st ->
+              val serverLockSql = if (seconds == null) {
+                // A missing JSON key yields SQL NULL, which JDBC reads as false.
+                "SELECT to_jsonb(emby_server)->'auto_hide_playback_history' = 'true'::jsonb AS auto_hide " +
+                  "FROM emby_server WHERE id = ? FOR UPDATE"
+              } else {
+                "SELECT id FROM emby_server WHERE id = ? FOR UPDATE"
+              }
+              val autoHidePlaybackHistory = statement(serverLockSql).use { st ->
                 st.setString(1, server.remoteId)
-                st.executeQuery().use { if (!it.next()) throw PostgresException(PostgresFailure.NOT_FOUND) }
+                st.executeQuery().use { rows ->
+                  if (!rows.next()) throw PostgresException(PostgresFailure.NOT_FOUND)
+                  seconds == null && rows.getBoolean("auto_hide")
+                }
               }
               var rowId: String? = null
               var oldPinned = 0
@@ -91,6 +101,7 @@ class PostgresAutomaticPlaybackWriter(
                   pinned = if (st.executeUpdate() > 0) 1 else 0
                 }
               }
+              if (autoHidePlaybackHistory) pinned = -1
               if (rowId == null) {
                 if (seconds != null) throw PostgresException(PostgresFailure.NOT_FOUND)
                 statement(INSERT_SQL).use { st ->

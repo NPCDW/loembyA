@@ -28,6 +28,26 @@ class EmbyPhotoImageCacheTest {
     NetworkImageCachePolicy.forget(key)
   }
 
+  @Test fun reverseRouteReusesPhotoFreshnessWithoutSharingTheJpegFallback() {
+    val url = "${server.hostUrl}/emby/Items/1/Images/Primary?tag=a%2Fb&maxWidth=1280"
+    val route = server.copy(reverseProxyId = "relay", reverseProxyUrl = "https://relay.test/forward", routeRevision = 1)
+    val routed = "${route.reverseProxyUrl}/$url"
+    val key = EmbyPhotoImageLoader.cacheKey(server, url)
+    val routedKey = EmbyPhotoImageLoader.cacheKey(route, routed)
+    val fallbackKey = EmbyPhotoImageLoader.cacheKey(route, "$routed&Format=jpg")
+    val writtenAt = 6_000L
+    NetworkImageCachePolicy.record(key, writtenAt)
+    try {
+      assertEquals(key, routedKey)
+      assertEquals(CachePolicy.ENABLED, EmbyPhotoImageLoader.memoryCachePolicy(routedKey, writtenAt))
+      assertNotEquals(key, fallbackKey)
+      assertEquals(CachePolicy.WRITE_ONLY, EmbyPhotoImageLoader.memoryCachePolicy(fallbackKey, writtenAt))
+      assertNotEquals(key, EmbyPhotoImageLoader.cacheKey(route.copy(apiToken = "other"), routed))
+    } finally {
+      NetworkImageCachePolicy.forget(key)
+    }
+  }
+
   @Test fun exactPhotoCacheKeyIncludesUrlAndServerIdentity() {
     val url = "https://emby.fixture.test/image"
     val key = EmbyPhotoImageLoader.cacheKey(server, url)

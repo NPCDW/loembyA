@@ -25,11 +25,22 @@ class EmbySharedConnectionTest {
     assertEquals(password, parsed.getValue("Pw").jsonPrimitive.content)
   }
 
-  @Test fun `full API prefix is not duplicated`() {
-    assertEquals("https://example.test/tenant/emby", EmbyEndpoints.apiBaseUrl(server()))
-    assertEquals("https://example.test/tenant/api", EmbyEndpoints.apiBaseUrl(server("https://example.test/tenant/api/")))
-    assertEquals("https://example.test/emby", EmbyEndpoints.apiBaseUrl(server("https://example.test")))
-    assertTrue(EmbyClient.imageUrl(server(), "1").startsWith("https://example.test/tenant/emby/Items/1/Images/"))
+  @Test fun `saved API path is authoritative including root`() {
+    for (prefix in listOf("", "/emby", "/tenant/api", "/tenant%2Fname/api")) {
+      val base = "https://example.test$prefix"
+      val row = server("$base/")
+      assertEquals(base, EmbyEndpoints.apiBaseUrl(row))
+      assertEquals("$prefix/Items/1", EmbyClient.authedRequest(row, "/Items/1").build().url.encodedPath)
+      assertTrue(EmbyClient.imageUrl(row, "1").startsWith("$base/Items/1/Images/"))
+      val stream = "/Videos/1/stream?signature=a%2Fb+z&empty="
+      for (reference in listOf(stream, stream.removePrefix("/"), "$prefix$stream", "$base$stream")) {
+        assertEquals("$base$stream", EmbyEndpoints.resolveDirectStreamUrl(row, reference))
+      }
+    }
+    val root = server("https://example.test")
+    val stream = "/emby/Videos/1/stream"
+    assertEquals("https://example.test$stream", EmbyEndpoints.resolve(root, stream))
+    assertEquals("/cdn/video", EmbyEndpoints.resolveRedirect(root, "https://example.test$stream", "/cdn/video"))
   }
 
   @Test fun `relative stream URLs resolve below configured prefix once`() {

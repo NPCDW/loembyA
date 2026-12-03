@@ -84,7 +84,7 @@ internal class BrowseResultCache(
 
 internal object EmbyBrowseCache {
   val results = BrowseResultCache()
-  fun owner(server: EmbyServer): String = EmbyImageLoader.cacheKey(server, "browse-results-v1")
+  fun owner(server: EmbyServer): String = EmbyImageLoader.connectionCacheKey(server, "browse-results-v1")
   fun query(vararg values: Any?): String = values.joinToString("|") { value ->
     val text = value.toString()
     "${text.length}:$text"

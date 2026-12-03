@@ -174,25 +174,25 @@ class LoopbackPlaybackServer internal constructor(
         })
       }
     }.toString()
-    val text = requestTextWithRedirects(server, "${reverseBase(server)}/emby/Items/${original.itemId}/PlaybackInfo",
-      body, config)
+    val playbackInfoUrl = "${server.effectiveBaseUrl}/Items/${original.itemId}/PlaybackInfo"
+    val text = requestTextWithRedirects(server, playbackInfoUrl, body, config)
     val info = json.decodeFromString<LoopbackPlaybackInfo>(text)
     info.ErrorCode?.let { throw IOException("Emby Playback Info Error: $it") }
     val sourceIndex = LoembyMediaSelection.selectSourceIndex(info.MediaSources, original, key.select,
       config.automaticVersionPolicy)
     val source = info.MediaSources[sourceIndex]
     val spec = original.copy(server = server, positionTicks = session.spec.positionTicks)
-    val upstream = LoembyMediaSelection.selectedVideoUrl(spec, source, info.PlaySessionId)
+    val upstream = initialUrl(server, LoembyMediaSelection.selectedVideoUrl(spec, source, info.PlaySessionId))
     EmbyMediaSourcePolicy.requirePlayableSource(
-      EmbyItem(Id = spec.itemId, MediaSources = listOf(source)), source.Id, initialUrl(server, upstream),
+      EmbyItem(Id = spec.itemId, MediaSources = listOf(source)), source.Id, upstream,
     )
-    require(initialUrl(server, upstream).startsWith("http://") || initialUrl(server, upstream).startsWith("https://")) {
+    require(upstream.startsWith("http://") || upstream.startsWith("https://")) {
       "只支持 Emby HTTP(S) 媒体流"
     }
     // Launch every external subtitle against the pre-play indices before exposing the video redirect.
     for (stream in source.MediaStreams.orEmpty()) if (stream.Type == "Subtitle" && stream.IsExternal == true) {
-      val half = LoembyMediaSelection.halfSubtitleStreamUrl(spec.itemId, source, stream)
-      subtitleCache.precache(scope, server, initialUrl(server, half), invalidCerts(config))
+      val path = LoembyMediaSelection.subtitleStreamPath(spec.itemId, source, stream)
+      subtitleCache.precache(scope, server, initialUrl(server, path), invalidCerts(config))
     }
     current(server) // Reject late results from invalidated credential/source snapshots.
     val video = registerRequest(server, upstream, "video", key, subtitle = false)
@@ -454,9 +454,8 @@ class LoopbackPlaybackServer internal constructor(
     private fun reversePrefix(server: EmbyServer): String =
       if (server.reverseProxyId.isNotBlank() && server.reverseProxyId != "no")
         server.reverseProxyUrl.trim().let { if (it.endsWith('/')) it else "$it/" } else ""
-    private fun reverseBase(server: EmbyServer) = reversePrefix(server) + server.baseUrl.removeSuffix("/emby")
     private fun initialUrl(server: EmbyServer, url: String): String =
-      if (url.toHttpUrlOrNull() != null) url else reverseBase(server) + url
+      if (url.toHttpUrlOrNull() != null) url else "${server.effectiveBaseUrl}/${url.trimStart('/')}"
     private fun routeUpstream(server: EmbyServer, absolute: String): String =
       applyReverseProxyUrl(absolute, reversePrefix(server))
     private fun logicalUpstreamUrl(server: EmbyServer, routed: String): String {

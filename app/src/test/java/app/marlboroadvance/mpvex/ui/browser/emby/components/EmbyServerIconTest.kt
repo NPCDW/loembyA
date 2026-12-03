@@ -124,6 +124,18 @@ class EmbyServerIconTest {
     assertFalse(EmbyServerIconData(url, key, row).toString().contains("token-a"))
   }
 
+  @Test fun ownedIconsReuseCacheAcrossReverseRoutes() {
+    val row = server().copy(configuredBaseUrl = "https://emby.test/tenant/emby")
+    val url = "${row.baseUrl}/icon%2F.png?v=a%2Bb"
+    val key = EmbyServerIconLoader.cacheKey(row.sourceKey, url, row)
+    listOf("https://relay-one.test/forward", "https://relay-two.test/gateway").forEachIndexed { index, proxy ->
+      val routed = row.copy(reverseProxyId = "relay-$index", reverseProxyUrl = proxy, routeRevision = index + 1L)
+      val routedUrl = "$proxy/$url"
+      assertEquals(key, EmbyServerIconLoader.cacheKey(row.sourceKey, routedUrl, routed))
+      assertNotEquals(key, EmbyServerIconLoader.cacheKey(row.sourceKey, "$routedUrl&size=192", routed))
+    }
+  }
+
   @Test fun externalIconRequestNeverAddsEmbyCredentialsOrSessionTag() {
     val request = EmbyServerIconLoader.publicRequest("https://cdn.test/icon.png?v=2")
     assertEquals("GET", request.method)
@@ -155,7 +167,7 @@ class EmbyServerIconTest {
     // A public redirect onto this origin stays public and routed by app, not by the selected row.
     assertEquals("https://app-relay.test/gateway/https://emby.test/icon.png",
       app.resolveRedirect(expected, "https://emby.test/icon.png"))
-    assertEquals("https://emby.test/emby/icon.png",
+    assertEquals("https://emby.test/icon.png",
       EmbyServerIconLoader.iconRequest("https://emby.test/icon.png", server()).url.toString())
   }
 

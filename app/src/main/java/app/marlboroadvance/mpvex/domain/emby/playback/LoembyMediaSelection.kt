@@ -1,5 +1,6 @@
 package app.marlboroadvance.mpvex.domain.emby.playback
 
+import app.marlboroadvance.mpvex.domain.emby.EmbyEndpoints
 import app.marlboroadvance.mpvex.domain.emby.EmbyMediaSource
 import app.marlboroadvance.mpvex.domain.emby.EmbyMediaStream
 import app.marlboroadvance.mpvex.domain.emby.formatBitrate
@@ -109,26 +110,28 @@ object LoembyMediaSelection {
   fun supportsDirectLink(source: EmbyMediaSource): Boolean = source.IsRemote == true &&
     source.Path?.let { "://" in it && !isInternalUrl(it) } == true
 
-  fun halfDirectStreamUrl(direct: String): String = "/emby$direct"
-  fun halfVideoStreamUrl(itemId: String, source: EmbyMediaSource, playSessionId: String): String =
-    "/emby/Videos/$itemId/stream.${source.Container.orEmpty()}?Static=true&mediaSourceId=${source.Id.orEmpty()}&playSessionId=$playSessionId"
+  fun videoStreamPath(itemId: String, source: EmbyMediaSource, playSessionId: String): String =
+    "/Videos/$itemId/stream.${source.Container.orEmpty()}?Static=true" +
+      "&mediaSourceId=${source.Id.orEmpty()}&playSessionId=$playSessionId"
 
-  fun halfAudioStreamUrl(itemId: String, source: EmbyMediaSource, stream: EmbyMediaStream): String {
+  fun audioStreamPath(itemId: String, source: EmbyMediaSource, stream: EmbyMediaStream): String {
     require(stream.IsExternal == true) { "media_streams audio not external" }
-    return "/emby/Audio/${source.ItemId ?: itemId}/stream.${stream.Codec ?: "flac"}?Static=true&AudioStreamIndex=${requireNotNull(stream.Index)}"
+    return "/Audio/${source.ItemId ?: itemId}/stream.${stream.Codec ?: "flac"}" +
+      "?Static=true&AudioStreamIndex=${requireNotNull(stream.Index)}"
   }
 
-  fun halfSubtitleStreamUrl(itemId: String, source: EmbyMediaSource, stream: EmbyMediaStream): String {
+  fun subtitleStreamPath(itemId: String, source: EmbyMediaSource, stream: EmbyMediaStream): String {
     require(stream.IsExternal == true) { "media_streams Subtitles not external" }
-    return "/emby/Videos/$itemId/${source.Id.orEmpty()}/Subtitles/${requireNotNull(stream.Index)}/Stream.${stream.Codec ?: "flac"}"
+    return "/Videos/$itemId/${source.Id.orEmpty()}/Subtitles/${requireNotNull(stream.Index)}" +
+      "/Stream.${stream.Codec ?: "flac"}"
   }
 
-  fun selectedVideoUrl(spec: PlaybackSpec, source: EmbyMediaSource, playSessionId: String): String =
-    spec.overrideUrl ?: when {
-      spec.useDirectLink && supportsDirectLink(source) -> source.Path!!
-      source.DirectStreamUrl != null -> halfDirectStreamUrl(source.DirectStreamUrl)
-      else -> halfVideoStreamUrl(spec.itemId, source, playSessionId)
-    }
+  fun selectedVideoUrl(spec: PlaybackSpec, source: EmbyMediaSource, playSessionId: String): String {
+    spec.overrideUrl?.let { return it }
+    if (spec.useDirectLink && supportsDirectLink(source)) return source.Path!!
+    return source.DirectStreamUrl?.let { EmbyEndpoints.resolveDirectStreamUrl(spec.server, it) }
+      ?: videoStreamPath(spec.itemId, source, playSessionId)
+  }
 
   fun selectTracks(source: EmbyMediaSource, spec: PlaybackSpec): TrackSelection {
     if (spec.selectPolicy == "manual") return TrackSelection(spec.videoSelect, spec.audioSelect, spec.subtitleSelect)

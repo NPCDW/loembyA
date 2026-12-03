@@ -33,8 +33,16 @@ fun rememberDominantColor(
   val resolvedServer = remember(server) {
     server?.let { runCatching { EmbyHttp.sessionServer(it) }.getOrNull() }
   }
-  val key = if (resolvedServer != null && !url.isNullOrBlank()) EmbyImageLoader.cacheKey(resolvedServer, url) else null
-  val color by produceState<Color?>(initialValue = key?.takeIf(NetworkImageCachePolicy::memoryFresh)?.let(EmbyColorCache::getDominant), key1 = key) {
+  val key = remember(resolvedServer, url) {
+    if (resolvedServer != null && !url.isNullOrBlank()) EmbyImageLoader.cacheKey(resolvedServer, url) else null
+  }
+  val color by produceState<Color?>(
+    initialValue = key?.takeIf(NetworkImageCachePolicy::memoryFresh)?.let(EmbyColorCache::getDominant),
+    key1 = key,
+    // Keep the cached color, but restart extraction if the previous route was still loading or failed.
+    key2 = resolvedServer?.route,
+    key3 = resolvedServer?.routeRevision,
+  ) {
     value = key?.takeIf(NetworkImageCachePolicy::memoryFresh)?.let(EmbyColorCache::getDominant)
     if (resolvedServer == null || url.isNullOrBlank() || key == null || value != null) return@produceState
     try {

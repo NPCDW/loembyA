@@ -1,5 +1,6 @@
 package app.marlboroadvance.mpvex.ui.browser.emby
 
+import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -10,6 +11,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BrowseResultCacheTest {
+  @Test fun browseOwnersKeepSnapshotsSeparateAcrossReverseRoutes() {
+    val direct = EmbyServer(name = "fixture", host = "emby.fixture.test", username = "fixture", password = "")
+    val reverse = direct.copy(reverseProxyId = "relay", reverseProxyUrl = "https://relay.test/forward")
+    val query = EmbyBrowseCache.query("items")
+    val cache = BrowseResultCache(clock = { 0L })
+    cache.put(EmbyBrowseCache.owner(direct), query, "direct result")
+    assertNull(cache.peek<String>(EmbyBrowseCache.owner(reverse), query))
+    cache.put(EmbyBrowseCache.owner(reverse), query, "reverse result")
+    assertEquals("direct result", cache.peek<String>(EmbyBrowseCache.owner(direct), query))
+    assertEquals("reverse result", cache.peek<String>(EmbyBrowseCache.owner(reverse), query))
+  }
+
   @Test fun retainsEmptyResultsAndSeparatesQueriesAndOwners() = runTest {
     var now = 1000L
     val cache = BrowseResultCache(clock = { now })

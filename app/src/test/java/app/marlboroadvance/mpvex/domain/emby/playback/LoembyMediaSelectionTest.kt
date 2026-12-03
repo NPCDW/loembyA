@@ -70,15 +70,24 @@ class LoembyMediaSelectionTest {
     assertFalse(LoembyMediaSelection.supportsDirectLink(remote.copy(IsRemote = false)))
   }
 
-  @Test fun halfUrlsKeepReferenceCasingFallbackAndItemIdentity() {
+  @Test fun streamPathsKeepReferenceCasingFallbackAndItemIdentity() {
     val source = source().copy(Id = "version", ItemId = "other", Container = "mkv")
     val stream = EmbyMediaStream(Index = 6, IsExternal = true)
-    assertEquals("/emby/Videos/item/stream.mkv?Static=true&mediaSourceId=version&playSessionId=session",
-      LoembyMediaSelection.halfVideoStreamUrl("item", source, "session"))
-    assertEquals("/emby/Audio/other/stream.flac?Static=true&AudioStreamIndex=6", LoembyMediaSelection.halfAudioStreamUrl("item", source, stream))
-    assertEquals("/emby/Videos/item/version/Subtitles/6/Stream.flac", LoembyMediaSelection.halfSubtitleStreamUrl("item", source, stream))
-    assertEquals("/emby/emby/x", LoembyMediaSelection.halfDirectStreamUrl("/emby/x"))
+    assertEquals("/Videos/item/stream.mkv?Static=true&mediaSourceId=version&playSessionId=session",
+      LoembyMediaSelection.videoStreamPath("item", source, "session"))
+    assertEquals("/Audio/other/stream.flac?Static=true&AudioStreamIndex=6",
+      LoembyMediaSelection.audioStreamPath("item", source, stream))
+    assertEquals("/Videos/item/version/Subtitles/6/Stream.flac",
+      LoembyMediaSelection.subtitleStreamPath("item", source, stream))
     assertEquals("override", LoembyMediaSelection.selectedVideoUrl(spec.copy(overrideUrl = "override"), source, "s"))
+  }
+
+  @Test fun playbackInfoCannotSelectAnUnrelatedStreamOrigin() {
+    val source = source().copy(Id = "version", Container = "mkv")
+    val fallback = LoembyMediaSelection.videoStreamPath("item", source, "session")
+    listOf("https://cdn.example.org/video.mkv", "//cdn.example.org/video.mkv", "file:///media/video.mkv", "").forEach {
+      assertEquals(fallback, LoembyMediaSelection.selectedVideoUrl(spec, source.copy(DirectStreamUrl = it), "session"))
+    }
   }
 
   @Test fun trackDefaultsSubtitleScoringAndManualSentinels() {

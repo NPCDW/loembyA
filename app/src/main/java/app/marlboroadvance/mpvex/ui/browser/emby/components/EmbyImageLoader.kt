@@ -7,9 +7,10 @@ import android.graphics.ImageDecoder
 import android.os.Build
 import android.util.Log
 import android.util.LruCache
+import app.marlboroadvance.mpvex.domain.emby.EmbyEndpoints
 import app.marlboroadvance.mpvex.domain.emby.EmbyHttp
-import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import app.marlboroadvance.mpvex.domain.emby.EmbyRequestHeaders
+import app.marlboroadvance.mpvex.domain.emby.EmbyServer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -84,15 +85,22 @@ object EmbyImageLoader {
     diskBytesEstimate.set(-1L)
   }
 
-  /** Shared by bitmap/Coil caches and in-flight downloads; never identifies a row from a URL. */
-  fun cacheKey(server: EmbyServer, url: String): String = sha256(identityFingerprint(server), url)
+  /** Bitmap, Coil and palette caches share an identity for the full original image URL. */
+  fun cacheKey(server: EmbyServer, url: String): String =
+    sha256(identityFingerprint(server), EmbyEndpoints.originalUrl(server, url))
+
+  /** Route-bound identity for ongoing requests and non-image caches; accepts non-URL keys. */
+  internal fun connectionCacheKey(server: EmbyServer, key: String): String = sha256(
+    identityFingerprint(server), server.lineId, server.reverseProxyId, server.reverseProxyUrl,
+    server.routeRevision.toString(), key,
+  )
 
   private fun identityFingerprint(server: EmbyServer): String = synchronized(identityFingerprints) {
     identityFingerprints[server] ?: sha256(
       server.sourceKey, server.sourceRevision.toString(), server.remoteId, server.id.toString(),
       server.username, server.password, server.userId, server.apiToken,
       server.client, server.device, server.deviceId, server.clientVersion, server.userAgent,
-      server.baseUrl, server.reverseProxyId, server.reverseProxyUrl,
+      server.baseUrl,
     ).also { identityFingerprints[server] = it }
   }
 
@@ -181,7 +189,7 @@ object EmbyImageLoader {
   private val downloadGate = Semaphore(MAX_CONCURRENT_DOWNLOADS)
 
   /**
-   * URL → 在途下载（同一 URL 的并发请求合并成一次网络往返）。
+   * 连接和 URL → 在途下载（同一连接下同一 URL 的并发请求合并成一次网络往返）。
    *
    * 典型场景：快速回滑 / 重组导致同一张卡片在第一次下载完成前再次请求，
    * 后来者直接等待已有那次下载，不会重复打服务器。
@@ -310,7 +318,7 @@ object EmbyImageLoader {
     downloadBytesResolved(EmbyHttp.sessionServer(server), url)
 
   private suspend fun downloadBytesResolved(server: EmbyServer, url: String): ByteArray? {
-    val key = cacheKey(server, url)
+    val key = connectionCacheKey(server, url)
     inFlight[key]?.let { return it.await() }
     val deferred = CompletableDeferred<ByteArray?>()
     val existing = inFlight.putIfAbsent(key, deferred)

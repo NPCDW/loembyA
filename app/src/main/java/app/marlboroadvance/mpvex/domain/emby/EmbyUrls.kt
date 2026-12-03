@@ -119,13 +119,8 @@ data class EmbyEndpoint(
   }
 }
 
-/** Bare origins retain /emby; an explicit path already is the API prefix. Preserve raw URLs. */
-internal fun embyApiBaseUrl(baseUrl: String): String {
-  val parsed = baseUrl.toHttpUrlOrNull() ?: throw EmbyApiException(0, "服务器地址无效")
-  EmbyEndpoint.fromUrl(baseUrl)
-  val base = baseUrl.trimEnd('/')
-  return if (parsed.encodedPath.trim('/').isEmpty()) "$base/emby" else base
-}
+/** The saved path is the full API prefix, including an empty path for a root deployment. */
+internal fun embyApiBaseUrl(baseUrl: String): String = EmbyEndpoint.fromUrl(baseUrl).baseUrl
 
 /** Matches loemby's normalize_url: trim and append one slash only if missing. */
 internal fun normalizeReverseProxyUrl(value: String): String {
@@ -150,10 +145,33 @@ object EmbyEndpoints {
     return reverse(server, embyApiBaseUrl(server.baseUrl))
   }
 
-  private fun reverse(server: EmbyServer, original: String): String =
+  private fun reversePrefix(server: EmbyServer): String? =
     if (server.reverseProxyId.isNotEmpty() && server.reverseProxyId != "no") {
-      normalizeReverseProxyUrl(server.reverseProxyUrl) + original
-    } else original
+      normalizeReverseProxyUrl(server.reverseProxyUrl)
+    } else null
+
+  private fun reverse(server: EmbyServer, original: String): String = reversePrefix(server).orEmpty() + original
+
+  /** Remove only the selected reverse prefix around this server's own URL, preserving its raw path and query. */
+  internal fun originalUrl(server: EmbyServer, url: String): String {
+    val prefix = runCatching { reversePrefix(server) }.getOrNull() ?: return url
+    if (!validHttpTarget(url)) return url
+    val target = reverseTarget(url, prefix) ?: return url
+    return if (validHttpTarget(target) && sameOrigin(server, target)) target else url
+  }
+
+  /** PlaybackInfo cannot opt the player into authenticated requests to a different origin. */
+  internal fun resolveDirectStreamUrl(server: EmbyServer, url: String): String? {
+    val reference = runCatching { URI(url) }.getOrNull() ?: return null
+    if (reference.rawPath.isNullOrBlank()) return null
+    val absolute = when {
+      reference.isAbsolute -> url
+      url.startsWith("//") -> "${URI(server.baseUrl).scheme}:$url"
+      else -> null
+    }
+    if (absolute != null && (!validHttpTarget(absolute) || !belongsToServer(server, absolute))) return null
+    return resolve(server, url)
+  }
 
   /** Relative API paths and same-origin absolute URLs are routed; external CDN URLs stay untouched. */
   fun resolve(server: EmbyServer, url: String): String {
@@ -171,7 +189,7 @@ object EmbyEndpoints {
     val prefix = base.toHttpUrlOrNull()!!.encodedPath.trimEnd('/')
     val path = "/" + relative.trimStart('/')
     val pathOnly = path.substringBefore('?').substringBefore('#')
-    val original = if (pathOnly == prefix || pathOnly.startsWith("$prefix/")) {
+    val original = if (prefix.isEmpty() || hasPathPrefix(pathOnly, prefix)) {
       server.hostUrl + path
     } else base + if (path.startsWith("/emby/", true)) path.substring(5) else path
     return reverse(server, original)
@@ -197,7 +215,7 @@ object EmbyEndpoints {
 
   private fun isApiPath(server: EmbyServer, path: String): Boolean {
     val prefix = embyApiBaseUrl(server.baseUrl).toHttpUrlOrNull()!!.encodedPath.trimEnd('/')
-    if (path == prefix || path.startsWith("$prefix/")) return true
+    if (hasPathPrefix(path, prefix)) return true
     val endpoint = path.lowercase().removePrefix("/").removePrefix("emby/").substringBefore('/')
     return endpoint in API_ROOTS
   }
@@ -206,13 +224,16 @@ object EmbyEndpoints {
     "shows", "movies", "genres", "studios", "artists", "musicgenres", "years", "search", "collections",
     "displaypreferences", "scheduledtasks", "notifications", "branding", "plugins")
 
-  private fun isReverseUrl(server: EmbyServer, url: String): Boolean =
-    server.reverseProxyId.isNotEmpty() && server.reverseProxyId != "no" &&
-      url.startsWith(normalizeReverseProxyUrl(server.reverseProxyUrl) + server.hostUrl + "/")
+  private fun hasPathPrefix(path: String, prefix: String): Boolean =
+    prefix.isNotEmpty() && (path == prefix || path.startsWith("$prefix/"))
+
+  private fun isReverseUrl(server: EmbyServer, url: String): Boolean = originalUrl(server, url) != url
 
   /** Whether it is safe to attach this server's API token to a URL (never to an external CDN). */
-  fun belongsToServer(server: EmbyServer, url: String): Boolean {
-    if (isReverseUrl(server, url)) return true
+  fun belongsToServer(server: EmbyServer, url: String): Boolean =
+    isReverseUrl(server, url) || sameOrigin(server, url)
+
+  private fun sameOrigin(server: EmbyServer, url: String): Boolean {
     val original = server.baseUrl.toHttpUrlOrNull() ?: return false
     val target = url.toHttpUrlOrNull() ?: return false
     return original.scheme == target.scheme && original.host == target.host && original.port == target.port

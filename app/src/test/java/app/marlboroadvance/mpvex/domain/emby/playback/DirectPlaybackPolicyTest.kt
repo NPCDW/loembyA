@@ -19,7 +19,10 @@ class DirectPlaybackPolicyTest {
   @Test
   fun `ordinary playback uses Emby stream while explicit direct playback uses approved remote source`() {
     val ordinary = PlaybackSpec(server, "item")
-    assertEquals("/emby/Videos/item/stream.mkv", LoembyMediaSelection.selectedVideoUrl(ordinary, remote, "session"))
+    assertEquals(
+      "${server.baseUrl}/Videos/item/stream.mkv",
+      LoembyMediaSelection.selectedVideoUrl(ordinary, remote, "session"),
+    )
     assertEquals(
       remote.Path,
       LoembyMediaSelection.selectedVideoUrl(ordinary.copy(useDirectLink = true), remote, "session"),
@@ -32,10 +35,10 @@ class DirectPlaybackPolicyTest {
       for (isCurrent in listOf(false, true)) {
         val entry = PlaybackSpec(server, "item", useDirectLink = direct)
           .forLaunchQueueEntry(isCurrent, selectionCurrentItemOnly = true)
-        val expected = if (direct) remote.Path else "/emby/Videos/item/stream.mkv"
+        val expected = if (direct) remote.Path else "${server.baseUrl}/Videos/item/stream.mkv"
         assertEquals(expected, LoembyMediaSelection.selectedVideoUrl(entry, remote, "session"))
         assertEquals(
-          "/emby/Videos/item/stream.mkv",
+          "${server.baseUrl}/Videos/item/stream.mkv",
           LoembyMediaSelection.selectedVideoUrl(entry, remote.copy(Path = "http://192.168.1.2/video.mkv"), "session"),
         )
       }

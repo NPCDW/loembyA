@@ -40,8 +40,40 @@ class PostgresAutomaticPlaybackWriterTest {
     assertTrue(db.calls.first().first.endsWith("FOR UPDATE"))
   }
 
+  @Test fun `movie starts hide inserts and updates only when the server setting is enabled`() = runBlocking {
+    for (autoHide in listOf(true, false, null)) {
+      val storage = AutomaticStorage()
+      val db = AutomaticJdbc().apply { autoHidePlaybackHistory = autoHide }
+      val writer = writer(storage, db)
+      val server = server(storage)
+      val movie = EmbyItem(Id = "movie", Name = "Movie", Type = "Movie")
+
+      writer.started(server, movie)
+      assertEquals("insert with setting $autoHide", if (autoHide == true) -1 else 0, db.rows.single()["pinned"])
+
+      db.rows.single()["pinned"] = 1
+      writer.started(server, movie.copy(Name = "Renamed movie"))
+      assertEquals("update with setting $autoHide", if (autoHide == true) -1 else 1, db.rows.single()["pinned"])
+      assertEquals("Renamed movie", db.rows.single()["item_name"])
+      assertFalse(db.calls.any { it.first.startsWith("UPDATE play_history SET pinned") })
+    }
+  }
+
+  @Test fun `auto hide still clears the old series pin before hiding the current episode`() = runBlocking {
+    val storage = AutomaticStorage()
+    val db = AutomaticJdbc().apply { autoHidePlaybackHistory = true }
+    db.rows += row("previous", 1, 20)
+    writer(storage, db).started(server(storage), episode())
+
+    assertEquals(0, db.rows.first()["pinned"])
+    assertEquals(-1, db.rows.last()["pinned"])
+    assertTrue(db.calls[2].first.startsWith("UPDATE play_history SET pinned"))
+    assertTrue(db.calls[3].first.startsWith("INSERT INTO play_history"))
+  }
+
   @Test fun `series pinned transfer and accumulated duration are transactional and preserve create time`() = runBlocking {
-    val storage = AutomaticStorage(); val db = AutomaticJdbc()
+    val storage = AutomaticStorage()
+    val db = AutomaticJdbc().apply { autoHidePlaybackHistory = false }
     db.rows += row("previous", 1, 20)
     db.rows += row("episode", -1, 100)
     val writer = writer(storage, db)
@@ -52,6 +84,8 @@ class PostgresAutomaticPlaybackWriterTest {
     val handoff = db.calls.single { it.first.startsWith("UPDATE play_history SET pinned") }
     assertEquals("UPDATE play_history SET pinned = 0 WHERE pinned = 1 AND emby_server_id = ? AND series_id = ?", handoff.first)
     assertFalse(handoff.first.contains("update_time"))
+    db.autoHidePlaybackHistory = true
+    val startCallCount = db.calls.size
     writer.stopped(server(storage), episode().copy(Name = "New metadata"), 300)
     assertEquals(400L, db.rows.last()["played_duration"])
     assertEquals(1, db.rows.last()["pinned"])
@@ -59,9 +93,13 @@ class PostgresAutomaticPlaybackWriterTest {
     assertEquals(0, db.serverUpdates)
     writer.stopped(server(storage), episode().copy(Name = "New metadata"), 301)
     assertEquals(701L, db.rows.last()["played_duration"])
+    assertEquals(1, db.rows.last()["pinned"])
     assertEquals(1, db.serverUpdates)
     assertEquals("original", db.rows.last()["create_time"])
-    assertTrue(db.calls.filter { it.first.startsWith("UPDATE play_history SET update_time") }.all { !it.first.contains("create_time") })
+    val stopCalls = db.calls.drop(startCallCount).map { it.first }
+    assertEquals(2, stopCalls.count { it == "SELECT id FROM emby_server WHERE id = ? FOR UPDATE" })
+    assertFalse(stopCalls.any { "auto_hide_playback_history" in it })
+    assertTrue(stopCalls.filter { it.startsWith("UPDATE play_history") }.all { "create_time" !in it })
   }
 
   @Test fun `standalone pin retained and empty series does not transfer`() = runBlocking {
@@ -231,6 +269,7 @@ internal class AutomaticJdbc {
   val lock = ReentrantLock()
   var commits = 0; var rollbacks = 0; var opens = 0; var serverUpdates = 0
   var serverExists = true; var commitThrows = false; var readOnly = true
+  var autoHidePlaybackHistory: Boolean? = null // SQL NULL from a missing key on older schemas.
   var failSqlPrefix: String? = null
   var onCommit: () -> Unit = {}; var onUpdate: () -> Unit = {}
   fun factory() = PostgresConnectionFactory { _, props ->
@@ -257,10 +296,23 @@ internal class AutomaticJdbc {
           "close", "cancel" -> null
           "executeQuery" -> {
             calls += sql to bound.values.toList()
-            val selected = if (sql.startsWith("SELECT id FROM emby_server")) {
-              lock.lock(); locked = true; working = rows.map { it.toMutableMap() }.toMutableList()
-              if (serverExists) listOf(mapOf("id" to "server")) else emptyList()
-            } else working.filter { it["emby_server_id"] == bound[1] && it["item_id"] == bound[2] }
+            val autoHideLockSql = "SELECT to_jsonb(emby_server)->'auto_hide_playback_history' = 'true'::jsonb " +
+              "AS auto_hide FROM emby_server WHERE id = ? FOR UPDATE"
+            val selected = when (sql) {
+              "SELECT id FROM emby_server WHERE id = ? FOR UPDATE", autoHideLockSql -> {
+                lock.lock()
+                locked = true
+                working = rows.map { it.toMutableMap() }.toMutableList()
+                when {
+                  !serverExists -> emptyList()
+                  sql == autoHideLockSql -> listOf(mapOf("auto_hide" to autoHidePlaybackHistory))
+                  else -> listOf(mapOf("id" to "server"))
+                }
+              }
+              "SELECT id, pinned FROM play_history WHERE emby_server_id = ? AND item_id = ? FOR UPDATE" ->
+                working.filter { it["emby_server_id"] == bound[1] && it["item_id"] == bound[2] }
+              else -> error("Unexpected query")
+            }
             resultSet(selected)
           }
           "executeUpdate" -> {
@@ -299,9 +351,13 @@ internal fun resultSet(rows: List<Map<String, Any?>>): ResultSet {
   var index = -1; var wasNull = false
   return proxy(ResultSet::class.java) { name, args -> when (name) {
     "next" -> { index++; index < rows.size }
-    "getString", "getInt" -> {
+    "getString", "getInt", "getBoolean" -> {
       val value = rows[index][args!![0]]; wasNull = value == null
-      if (name == "getInt") (value as? Number)?.toInt() ?: 0 else value
+      when (name) {
+        "getInt" -> (value as? Number)?.toInt() ?: 0
+        "getBoolean" -> (value as? Boolean) ?: false
+        else -> value
+      }
     }
     "wasNull" -> wasNull
     else -> null

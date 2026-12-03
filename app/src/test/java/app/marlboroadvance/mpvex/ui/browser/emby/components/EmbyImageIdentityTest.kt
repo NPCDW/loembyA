@@ -31,6 +31,59 @@ class EmbyImageIdentityTest {
     ).forEach { assertNotEquals(key, EmbyImageLoader.cacheKey(it, url)) }
   }
 
+  @Test fun directAndReverseRoutesReuseTheFullOriginalUrlButNotOtherRepresentations() {
+    val original = "$url/1?tag=a%2Fb&maxWidth=480&maxHeight=360&quality=90"
+    val key = EmbyImageLoader.cacheKey(server, original)
+    val first = server.copy(reverseProxyId = "relay-one", reverseProxyUrl = "https://relay-one.test/forward")
+    val second = first.copy(reverseProxyId = "relay-two", reverseProxyUrl = "https://relay-two.test/api")
+    for (route in listOf(first, second)) {
+      val prefix = "${route.reverseProxyUrl}/"
+      assertEquals(key, EmbyImageLoader.cacheKey(route, prefix + original))
+      listOf(
+        original.replace("/1?", "/2?"),
+        original.replace("tag=a%2Fb", "tag=changed"),
+        original.replace("a%2Fb", "a%2fb"),
+        original.replace("maxWidth=480", "maxWidth=720"),
+        original.replace("maxHeight=360", "maxHeight=540"),
+        "$original&Format=jpg",
+      ).forEach { assertNotEquals(key, EmbyImageLoader.cacheKey(route, prefix + it)) }
+    }
+  }
+
+  @Test fun upstreamBaseChangesStayIsolatedOnTheSameReverseRoute() {
+    val first = server.copy(reverseProxyId = "relay", reverseProxyUrl = "https://relay.test/forward")
+    val second = first.copy(configuredBaseUrl = "${first.hostUrl}/tenant/emby")
+    val firstUrl = "${first.reverseProxyUrl}/$url"
+    val secondUrl = firstUrl.replace("/emby/Items/", "/tenant/emby/Items/")
+    val key = EmbyImageLoader.cacheKey(first, firstUrl)
+    assertNotEquals(key, EmbyImageLoader.cacheKey(second, secondUrl))
+    assertNotEquals(key, EmbyImageLoader.cacheKey(second, firstUrl))
+  }
+
+  @Test fun reverseCacheKeyDoesNotUnwrapAnotherOriginsUrl() {
+    val route = server.copy(reverseProxyId = "relay", reverseProxyUrl = "https://relay.test/forward")
+    val external = "https://cdn.fixture.test/image.png?tag=a%2Fb"
+    assertNotEquals(
+      EmbyImageLoader.cacheKey(route, external),
+      EmbyImageLoader.cacheKey(route, "${route.reverseProxyUrl}/$external"),
+    )
+  }
+
+  @Test fun inFlightKeysSeparateRouteChangesEvenWhenTheRequestUrlIsIdentical() {
+    val route = server.copy(reverseProxyId = "relay", reverseProxyUrl = "https://relay.test/forward")
+    val key = EmbyImageLoader.connectionCacheKey(route, url)
+    val cached = EmbyImageLoader.cacheKey(route, url)
+    assertEquals(key, EmbyImageLoader.connectionCacheKey(route.copy(), url))
+    listOf(
+      route.copy(reverseProxyId = "other-relay"),
+      route.copy(reverseProxyUrl = "https://relay.test/other"),
+      route.copy(routeRevision = 1),
+    ).forEach {
+      assertNotEquals(key, EmbyImageLoader.connectionCacheKey(it, url))
+      assertEquals(cached, EmbyImageLoader.cacheKey(it, url))
+    }
+  }
+
   @Test fun cacheKeySeparatesFieldBoundariesAndUrls() {
     assertNotEquals(
       EmbyImageLoader.cacheKey(server.copy(username = "ab", password = "c"), url),

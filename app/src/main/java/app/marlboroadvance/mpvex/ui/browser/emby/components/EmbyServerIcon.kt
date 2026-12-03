@@ -181,7 +181,7 @@ internal object EmbyServerIconLoader {
     app: AppNetworkConfiguration? = null,
   ): String = EmbyImageLoader.sha256(
     "row-icon-v3", sourceKey, server?.let { EmbyImageLoader.cacheKey(it, value) }.orEmpty(),
-    app?.fingerprint.orEmpty(), value,
+    app?.fingerprint.orEmpty(), if (server == null) value else "",
   )
 
   internal fun memoryCachePolicy(value: String, key: String, now: Long = System.currentTimeMillis()): CachePolicy =
