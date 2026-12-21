@@ -1,6 +1,6 @@
 package app.marlboroadvance.mpvex.ui.player
 
-/** Session speed belongs to one logical item, not a persisted Room row or a series/global memory map. */
+/** Playback speed belongs to the active player session and is not stored in Room. */
 class PlaybackSessionSpeed {
   private var itemIdentifier: String? = null
   var generation = 0L
@@ -9,10 +9,13 @@ class PlaybackSessionSpeed {
     private set
 
   fun beginItem(identifier: String, defaultSpeed: Float): Float {
-    if (itemIdentifier != identifier) {
+    if (itemIdentifier == null) {
       itemIdentifier = identifier
       generation++
       speed = normalize(defaultSpeed)
+    } else if (itemIdentifier != identifier) {
+      itemIdentifier = identifier
+      generation++
     }
     return speed
   }

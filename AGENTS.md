@@ -66,5 +66,13 @@ ANDROID_HOME=/opt/android-sdk ANDROID_SDK_ROOT=/opt/android-sdk sh /workspace/gr
 ```
 
 - Prefer the arm64 single-ABI APK for a physical arm64 device because it is smaller to build and transfer. Use another single ABI only when the confirmed target requires it; do not build or transfer a universal/multi-ABI APK unless requested.
-- Before any device install, run `adb devices -l`, select and confirm the target, determine the APK's actual application ID, and check that exact package on that exact device (for example, `adb -s <serial> shell pm path <application-id>`). Only after that check may an existing same-application-ID package be uninstalled/replaced and the new APK installed. Never uninstall by app label, namespace, or an assumed variant.
-- If ADB reports no usable device when device validation is requested, do not silently skip it. Ask the user either to reconnect/authorize the device and retry detection, or to explicitly skip device testing. Report device validation as skipped only after that explicit choice.
+- After each task that changes repository files, build an APK using the production/release configuration. Run the relevant tests for the change and the APK build before delivery.
+- After a successful APK build, run `adb devices -l`. If one or more authorized devices are online, determine the APK's actual application ID and check that exact package on each target device (for example, `adb -s <serial> shell pm path <application-id>`), then transfer and install the APK on the online target device or devices. Only after the package check may an existing same-application-ID package be replaced. Never uninstall by app label, namespace, or an assumed variant.
+- If no usable ADB device is online, silently skip device transfer and installation. Do not ask the user to reconnect, authorize, or skip device testing. Continue with APK delivery.
+
+## APK build and delivery
+
+- Build APKs with the production/release configuration after every task that changes repository files. Use a debug build only when debugging a problem or when the user explicitly requests a debug build.
+- After the APK build succeeds and the relevant tests pass, provide the APK for download whether or not an ADB device is online. Check whether `CNB_VSCODE_PROXY_URI` is non-empty in the current shell. If it is unset or empty, check the CNB login environment with `bash -lc 'printenv CNB_VSCODE_PROXY_URI'`. If it is still unset or empty, provide the APK's local path.
+- When `CNB_VSCODE_PROXY_URI` is non-empty, reuse an existing APK download service in the environment when one is available. Otherwise, start a temporary static file service on an available port and expose only the APK being delivered, not the repository root or other workspace files.
+- Replace `{{port}}` in `CNB_VSCODE_PROXY_URI` with the service's actual listening port, then append the APK's download path. Verify that the resulting URL returns the APK from this build before providing the complete download URL.

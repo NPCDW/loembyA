@@ -32,15 +32,16 @@ class PlayerControlAutoHidePolicyTest {
 
 class PlaybackSessionSpeedTest {
   @Test
-  fun `new logical item resets to explicit default while same item reload retains session speed`() {
+  fun `playback speed is retained across items in one session and reset for a new session`() {
     val speed = PlaybackSessionSpeed()
     assertEquals(1.25f, speed.beginItem("item-a", 1.25f))
     speed.changeSpeed(1.8f)
     val oldGeneration = speed.generation
     assertEquals(1.8f, speed.beginItem("item-a", 1.1f))
     assertEquals(oldGeneration, speed.generation)
-    assertEquals(1.1f, speed.beginItem("item-b", 1.1f))
+    assertEquals(1.8f, speed.beginItem("item-b", 1.1f))
     assertFalse(speed.acceptsTemporarySpeed(oldGeneration))
+    assertEquals(1.1f, PlaybackSessionSpeed().beginItem("item-c", 1.1f))
   }
 
   @Test
