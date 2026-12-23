@@ -36,6 +36,9 @@ class FixedPlayerControlsContractTest {
     assertFalse(controls.contains("onMoreClick = {}"))
     assertTrue(controls.contains("mediaTitle = mediaTitle"))
     assertTrue(controls.contains("player_control_open_media_details"))
+    assertFalse(controls.contains("logoItem"))
+    assertFalse(controls.contains("logoServer"))
+    assertFalse(controls.contains("\"Logo\""))
   }
 
   @Test

@@ -76,7 +76,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -91,7 +90,6 @@ import app.marlboroadvance.mpvex.preferences.preference.collectAsState
 import app.marlboroadvance.mpvex.preferences.preference.deleteAndGet
 import app.marlboroadvance.mpvex.preferences.preference.minusAssign
 import app.marlboroadvance.mpvex.preferences.preference.plusAssign
-import app.marlboroadvance.mpvex.ui.browser.emby.components.EmbyImage
 import app.marlboroadvance.mpvex.ui.player.CacheTimeline
 import app.marlboroadvance.mpvex.ui.player.Decoder.Companion.getDecoderFromValue
 import app.marlboroadvance.mpvex.ui.player.Panels
@@ -276,8 +274,6 @@ fun PlayerControls(
           FixedHeader(
             decoderLabel = decoder.title,
             mediaTitle = mediaTitle,
-            logoItem = currentPlaybackState?.let { it.series ?: it.item },
-            logoServer = activity.currentPlaybackServerForUi(),
             onBack = onBackPress,
             onMediaDetailsClick = { onOpenSheet(Sheets.MediaDetails) },
             onDecoderClick = { onOpenSheet(Sheets.Decoders) },
@@ -456,8 +452,6 @@ private fun FixedStatusRow(
 private fun FixedHeader(
   decoderLabel: String,
   mediaTitle: String,
-  logoItem: app.marlboroadvance.mpvex.domain.emby.EmbyItem?,
-  logoServer: app.marlboroadvance.mpvex.domain.emby.EmbyServer?,
   onBack: () -> Unit,
   onMediaDetailsClick: () -> Unit,
   onDecoderClick: () -> Unit,
@@ -477,7 +471,6 @@ private fun FixedHeader(
       modifier = Modifier.size(48.dp),
     )
     val mediaDetailsLabel = stringResource(R.string.player_control_open_media_details)
-    val logoTag = logoItem?.ImageTags?.get("Logo")?.takeIf(String::isNotBlank)
     Surface(
       modifier = Modifier
         .height(46.dp)
@@ -489,25 +482,7 @@ private fun FixedHeader(
         .clickable(role = Role.Button, onClick = onMediaDetailsClick),
       color = Color.Transparent,
     ) {
-      if (logoTag != null && logoItem.Id != null && logoServer != null) {
-        EmbyImage(
-          url = app.marlboroadvance.mpvex.domain.emby.EmbyClient.imageUrl(
-            logoServer,
-            logoItem.Id,
-            "Logo",
-            logoTag,
-            720,
-          ),
-          server = logoServer,
-          contentDescription = null,
-          modifier = Modifier.fillMaxSize(),
-          contentScale = ContentScale.Fit,
-          maxWidth = 720,
-          placeholderContent = { PlayerHeaderTitle(mediaTitle) },
-        )
-      } else {
-        PlayerHeaderTitle(mediaTitle)
-      }
+      PlayerHeaderTitle(mediaTitle)
     }
     Spacer(Modifier.weight(1f))
     Surface(
