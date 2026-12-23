@@ -58,7 +58,7 @@ You may grant or revoke permissions at any time via Android System Settings (**S
 Local app data and shared service data are separate:
 
 - **Local State:** Room stores playback state, server identity mappings and search history. PostgreSQL connection configuration is encrypted with Android Keystore AES-GCM in `noBackupFilesDir`.
-- **Shared State:** Server configuration and shared playback history remain in your PostgreSQL database. Android writes only the typed automatic playback/history synchronization and compare-and-set history mark operations.
+- **Shared State:** Your PostgreSQL database stores server configuration and shared playback history. Android synchronizes playback activity and saves history marks. When you enable or disable a server, Android updates only that server’s `disabled` field. The change applies to all devices using the same database.
 - **App Preferences:** UI, playback and subtitle preferences use local preference storage; runtime cache budgets and selected service reverse routes are read from shared configuration.
 - **Data Deletion:** Clearing Android application data or uninstalling removes local state, not shared PostgreSQL records or third-party tracking history.
 

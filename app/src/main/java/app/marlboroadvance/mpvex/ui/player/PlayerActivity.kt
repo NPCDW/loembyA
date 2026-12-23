@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.isInvisible
 import androidx.lifecycle.lifecycleScope
 import app.marlboroadvance.mpvex.database.entities.PlaybackStateEntity
 import app.marlboroadvance.mpvex.databinding.PlayerLayoutBinding
@@ -1134,6 +1135,9 @@ open class PlayerActivity :
    */
   private fun setupPipHelper() {
     pipHelper = MPVPipHelper(activity = this, mpvView = player)
+    addOnPictureInPictureModeChangedListener { info ->
+      if (!isFinishing && !isDestroyed) applyPipMode(info.isInPictureInPictureMode)
+    }
   }
 
   private fun setupAudio() {
@@ -1437,8 +1441,7 @@ open class PlayerActivity :
     if (!mpvInitialized) return
 
     runCatching {
-      setupWindowFlags()
-      setupSystemUI()
+      applyPipMode(isInPictureInPictureMode)
 
       audioFocus.registerNoisyReceiver()
 
@@ -1460,10 +1463,11 @@ open class PlayerActivity :
     window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
   }
 
-  @RequiresApi(Build.VERSION_CODES.P)
   private fun setupSystemUI() {
-    window.attributes.layoutInDisplayCutoutMode =
-      WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      window.attributes.layoutInDisplayCutoutMode =
+        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    }
 
     // Set status bar color for when it will be shown (with controls)
     if (playerPreferences.showSystemStatusBar.get()) {
@@ -1571,7 +1575,11 @@ open class PlayerActivity :
   override fun onResume() {
     super.onResume()
     if (!mpvInitialized) return
-    if (!isInPictureInPictureMode) setOrientation()
+    if (!isInPictureInPictureMode) {
+      // Cover a fullscreen resume that arrives before the PiP exit callback.
+      if (binding.controls.isInvisible) applyPipMode(false)
+      setOrientation()
+    }
     if (runCatching { currentPlaybackServer() }.isFailure) {
       PlayerLib.command("stop")
       viewModel.showPlaybackError("播放服务器配置已失效，请返回重新选择")
@@ -1787,9 +1795,7 @@ open class PlayerActivity :
       kotlinx.coroutines.delay(1200)
       PlayerDiagLog.log("rotate+1200ms", playbackProbe())
     }
-    if (isReady) {
-      handleConfigurationChange()
-    }
+    if (isReady) PlayerDiagLog.log("rotate-handled", "pip=$isInPictureInPictureMode")
   }
 
   /** 诊断用：横竖屏名，只为日志好读。 */
@@ -1886,18 +1892,6 @@ open class PlayerActivity :
           ).show()
         }
       }
-    }
-  }
-
-  /**
-   * Handles configuration changes by updating video aspect ratio.
-   */
-  private fun handleConfigurationChange() {
-    PlayerDiagLog.log("rotate-handled", "pip=$isInPictureInPictureMode")
-    if (!isInPictureInPictureMode) {
-      // Configuration changes don't affect aspect ratio
-    } else {
-      viewModel.hideControls()
     }
   }
 
@@ -2940,6 +2934,19 @@ open class PlayerActivity :
     }
   }
 
+  /** The controls view also owns gestures. Its visibility must follow both manual and automatic PiP. */
+  private fun applyPipMode(inPip: Boolean) {
+    binding.controls.isInvisible = inPip
+    pipHelper.onPictureInPictureModeChanged(inPip)
+    if (inPip) {
+      viewModel.hideControls()
+      enterPipUIMode()
+    } else {
+      setupWindowFlags()
+      setupSystemUI()
+    }
+  }
+
   /** Restores system bars for the transition to picture-in-picture. */
   private fun enterPipUIMode() {
     window.clearFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
@@ -2954,29 +2961,11 @@ open class PlayerActivity :
     }
   }
 
-  /**
-   * Restores window configuration when exiting Picture-in-Picture mode.
-   * Hides system UI for immersive playback.
-   */
-  @RequiresApi(Build.VERSION_CODES.P)
-  private fun exitPipUIMode() {
-    setupWindowFlags()
-    setupSystemUI()
-  }
-
-  /**
-   * Enters Picture-in-Picture mode and hides all overlay controls.
-   */
+  /** Hide controls before Android captures the transition. A rejected request has no exit callback. */
   fun enterPipModeHidingOverlay() {
-    runCatching {
-      enterPipUIMode()
-    }.onFailure { e ->
-      Log.e(TAG, "Error entering PiP mode with hidden overlay", e)
-    }
-
-    binding.controls.alpha = 0f
-
-    pipHelper.enterPipMode()
+    if (isFinishing || isDestroyed || isInPictureInPictureMode) return
+    binding.controls.isInvisible = true
+    if (!pipHelper.enterPipMode()) binding.controls.isInvisible = false
   }
 
   // ==================== Orientation Management ====================

@@ -10,7 +10,7 @@
 
 ## 项目定位
 
-loembyA 是 [loemby](https://cnb.cool/my-codespace/loemby) 的 Android 伴侣客户端。它不是一个独立管理 Emby 服务器的应用：服务器、线路、认证信息和部分播放设置来自 loemby 使用的共享 PostgreSQL 数据库，Android 端只提供受约束的读取与播放能力。
+loembyA 是 [loemby](https://cnb.cool/my-codespace/loemby) 的 Android 伴侣客户端。服务器、线路、认证信息和部分播放设置来自 loemby 使用的共享 PostgreSQL 数据库。Android 端可浏览和播放媒体，也可启用或禁用已有的共享服务器。
 
 项目继承关系为：
 
@@ -43,6 +43,8 @@ loembyA → CineIsle → mpvEx → mpv-android / libmpv
 - 外层：服务器、跨服务器搜索、共享播放历史、设置；
 - 选中服务器后：主页、收藏、搜索。
 
+在「服务器」中点服务器右侧的「⋮」，即可在「连接信息」中切换「启用服务器」。此开关对使用同一数据库的所有设备生效。启用前需先在桌面端登录该服务器。线路与反向代理选择仅在本机生效。
+
 ### 播放链路
 
 ```text
@@ -59,7 +61,7 @@ Emby 会话上报 + 共享播放历史 + 可选第三方同步
 
 播放器只接受应用内部创建、绑定到有效 Emby 会话的 HTTP(S) 媒体任务。`127.0.0.1` 服务用于隐藏上游凭据、处理媒体流和字幕，并不是可从外部调用的通用播放代理。
 
-共享配置中的普通 HTTP/HTTPS/SOCKS 正向代理会被 Android 忽略。`reverse_proxy_server` 支持 Emby 的服务器反向路由，以及 `app_reverse_proxy_id`、`trakt_reverse_proxy_id`、`simkl_reverse_proxy_id`、`yamtrack_reverse_proxy_id` 对应的应用数据/图标/更新和追踪服务线路。Android 只读取所选反代，不修改共享配置；失效引用不会静默退回直连。
+共享配置中的普通 HTTP/HTTPS/SOCKS 正向代理会被 Android 忽略。`reverse_proxy_server` 支持 Emby 的服务器反向路由，以及 `app_reverse_proxy_id`、`trakt_reverse_proxy_id`、`simkl_reverse_proxy_id`、`yamtrack_reverse_proxy_id` 对应的应用数据/图标/更新和追踪服务线路。Android 只读取共享反代配置，失效引用不会静默退回直连。
 
 缓存窗口由共享 PostgreSQL 的前向/回看缓存配置和所选版本码率计算，文件总大小不是缓存目标。播放器不额外限制为固定 45 秒预读；进度条以 native 当前可寻址缓存范围为准，回看缓存被丢弃后也会更新。播放缓冲只使用内存，不启用临时磁盘缓冲，也不提供离线播放或跨会话复用。
 
@@ -90,7 +92,7 @@ Emby 会话上报 + 共享播放历史 + 可选第三方同步
 - Live TV、独立 Emby 播放列表；
 - DLNA、投屏、外部播放器跳转；
 - 远程 ISO 播放或 ISO 代理；
-- 在 Android 上新增、编辑或删除共享服务器、线路、代理、全局配置或凭据；
+- 新增或删除共享服务器、编辑启用状态以外的服务器配置，以及修改共享线路、代理、全局配置或凭据；
 - 元数据刮削、编辑、删除、人物合并和“不喜欢”列表；
 - 把多个媒体库合并成一个虚拟媒体库。
 
@@ -100,7 +102,7 @@ Emby 会话上报 + 共享播放历史 + 可选第三方同步
 
 | 后端 | Android 读取 | Android 写入 |
 | --- | --- | --- |
-| 共享 PostgreSQL | Emby 服务器与线路、反向路由、允许的运行时设置、播放历史 | 仅自动播放/历史同步，以及带 compare-and-set 保护的历史标记循环；标记与服务器生成的 `update_time` 原子更新 |
+| 共享 PostgreSQL | Emby 服务器与线路、反向路由、允许的运行时设置、播放历史 | 自动播放/历史同步、带 compare-and-set 保护的历史标记循环（含 `update_time`）及服务器启用开关（仅 `emby_server.disabled`） |
 | Emby HTTP API | 媒体库、条目、播放信息和会话数据 | 自动播放会话上报；受身份校验保护的 Movie / Episode 收藏与已看状态操作 |
 | 本机 Room v22 | 本机播放状态、Emby `(sourceKey, remoteId) → localId` 映射、搜索历史 | 仅本机数据 |
 | 本机文件 | 加密的 PostgreSQL 连接配置、缓存、崩溃记录 | 仅应用私有目录或用户明确选择的 SAF 路径 |

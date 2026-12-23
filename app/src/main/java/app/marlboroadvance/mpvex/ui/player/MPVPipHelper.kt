@@ -15,9 +15,9 @@ import android.util.Log
 import android.util.Rational
 import androidx.annotation.DrawableRes
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import app.marlboroadvance.mpvex.R
 import app.marlboroadvance.mpvex.preferences.PlayerPreferences
-import `is`.xyz.mpv.MPVLib
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 
@@ -59,9 +59,9 @@ class MPVPipHelper(
     unregisterPipReceiver()
   }
 
-  @Suppress("UnspecifiedRegisterReceiverFlag")
   private fun registerPipReceiver() {
-    pipReceiver =
+    if (pipReceiver != null) return
+    val receiver =
       object : BroadcastReceiver() {
         override fun onReceive(
           context: Context?,
@@ -81,12 +81,13 @@ class MPVPipHelper(
         }
       }
 
-    val filter = IntentFilter(PIP_INTENTS_FILTER)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      activity.registerReceiver(pipReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-    } else {
-      activity.registerReceiver(pipReceiver, filter)
-    }
+    ContextCompat.registerReceiver(
+      activity,
+      receiver,
+      IntentFilter(PIP_INTENTS_FILTER),
+      ContextCompat.RECEIVER_NOT_EXPORTED,
+    )
+    pipReceiver = receiver
   }
 
   private fun unregisterPipReceiver() {
@@ -188,13 +189,13 @@ class MPVPipHelper(
     )
   }
 
-  fun enterPipMode() {
+  fun enterPipMode(): Boolean =
     runCatching {
       activity.enterPictureInPictureMode(buildPipParams())
-    }.onFailure {
+    }.getOrElse {
       Log.e("MPVPipHelper", "Failed to enter PiP mode", it)
+      false
     }
-  }
 
   fun onStop() {
     unregisterPipReceiver()

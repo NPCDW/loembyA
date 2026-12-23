@@ -12,15 +12,14 @@ class PostgresConnectionFactory internal constructor(private val connect: (Strin
   fun open(config: PostgresConfig): Connection = connect(jdbcUrl(config), connectionProperties(config))
     ?: throw PostgresException(PostgresFailure.CONNECTION)
 
-  /** Only the typed history cycle writer uses this path; all ordinary opens remain always read-only. */
-  internal fun openHistoryMark(config: PostgresConfig): Connection = connect(jdbcUrl(config), connectionProperties(config).apply {
-    setProperty("readOnly", "false")
-  }) ?: throw PostgresException(PostgresFailure.CONNECTION)
+  internal fun openHistoryMark(config: PostgresConfig): Connection = openForWrite(config)
+  internal fun openAutomaticPlayback(config: PostgresConfig): Connection = openForWrite(config)
+  internal fun openServerEnabled(config: PostgresConfig): Connection = openForWrite(config)
 
-  /** Only the typed automatic playback writer uses this additional narrowly scoped opening. */
-  internal fun openAutomaticPlayback(config: PostgresConfig): Connection = connect(jdbcUrl(config), connectionProperties(config).apply {
-    setProperty("readOnly", "false")
-  }) ?: throw PostgresException(PostgresFailure.CONNECTION)
+  private fun openForWrite(config: PostgresConfig): Connection {
+    val properties = connectionProperties(config).apply { setProperty("readOnly", "false") }
+    return connect(jdbcUrl(config), properties) ?: throw PostgresException(PostgresFailure.CONNECTION)
+  }
 
   companion object {
     fun jdbcUrl(config: PostgresConfig): String {

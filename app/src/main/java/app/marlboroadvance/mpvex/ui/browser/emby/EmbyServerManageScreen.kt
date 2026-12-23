@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -16,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -50,6 +52,7 @@ internal fun EmbyServerSelectionScreen(
   val errorResource by viewModel.errorResource.collectAsState()
   val refreshing by viewModel.refreshing.collectAsState()
   val savingRoute by viewModel.savingRoute.collectAsState()
+  val enabledChange by viewModel.enabledChange.collectAsState()
   val backStack = LocalBackStack.current
   val openServerHome = rememberServerHomeOpener()
   var infoRef by remember { mutableStateOf<EmbyServerRef?>(null) }
@@ -117,6 +120,7 @@ internal fun EmbyServerSelectionScreen(
           items(rows, key = { it.key }) { row ->
             ServerSelectionCard(
               row = row,
+              enabledChange = enabledChange?.takeIf { it.ref == row.ref },
               onSelect = {
                 viewModel.selectServerSnapshot(row)?.let { selected ->
                   if (onServerSelected != null) onServerSelected() else openServerHome(selected)
@@ -133,9 +137,11 @@ internal fun EmbyServerSelectionScreen(
   if (infoRow != null) {
     ServerConnectionInfo(
       row = infoRow,
-      canEdit = state is EmbyServerLoadState.Ready && !infoRow.disabled,
-      saving = savingRoute,
+      ready = state is EmbyServerLoadState.Ready,
+      savingRoute = savingRoute,
       saveFailed = errorResource == R.string.emby_servers_route_failed,
+      enabledChange = enabledChange,
+      onEnabledChange = { viewModel.setEnabled(infoRow, it) },
       onApply = { viewModel.applyRoute(infoRow, it) },
       onDismiss = { infoRef = null },
     )
@@ -145,6 +151,7 @@ internal fun EmbyServerSelectionScreen(
 @Composable
 private fun ServerSelectionCard(
   row: EmbyServerRow,
+  enabledChange: ServerEnabledChange?,
   onSelect: () -> Unit,
   onShowInfo: () -> Unit,
   server: EmbyServer? = null,
@@ -152,7 +159,8 @@ private fun ServerSelectionCard(
   Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer,
     contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxWidth()) {
     Row(
-      modifier = Modifier.fillMaxWidth().clickable(enabled = row.canSelect, onClick = onSelect)
+      modifier = Modifier.fillMaxWidth()
+        .clickable(enabled = row.canSelect && enabledChange?.saving != true, onClick = onSelect)
         .padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -173,7 +181,11 @@ private fun ServerSelectionCard(
             color = if (row.disabled || row.connectionError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        enabledChange?.errorResource?.let {
+          Text(stringResource(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
       }
+      if (enabledChange?.saving == true) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
       IconButton(onClick = onShowInfo) {
         Icon(Icons.Default.MoreVert, stringResource(R.string.emby_servers_connection_info), tint = MaterialTheme.colorScheme.onSurfaceVariant)
       }
@@ -184,13 +196,17 @@ private fun ServerSelectionCard(
 @Composable
 private fun ServerConnectionInfo(
   row: EmbyServerRow,
-  canEdit: Boolean,
-  saving: Boolean,
+  ready: Boolean,
+  savingRoute: Boolean,
   saveFailed: Boolean,
+  enabledChange: ServerEnabledChange?,
+  onEnabledChange: (Boolean) -> Unit,
   onApply: (EmbyRouteSelection) -> Unit,
   onDismiss: () -> Unit,
 ) {
   var draft by remember(row.ref, row.routeSelection) { mutableStateOf(row.routeSelection) }
+  val saving = savingRoute || enabledChange?.saving == true
+  val canEdit = ready && !row.disabled
   val hasChanges = canEdit && draft != row.routeSelection
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -198,6 +214,8 @@ private fun ServerConnectionInfo(
     text = {
       Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(row.name, style = MaterialTheme.typography.titleMedium)
+        ServerEnabledSwitch(row, ready, saving, enabledChange?.takeIf { it.ref == row.ref }, onEnabledChange)
+        HorizontalDivider()
         ConnectionInfoField(R.string.emby_servers_current_line, row.currentLineName)
         ConnectionInfoField(
           R.string.emby_servers_reverse_proxy,
@@ -205,7 +223,9 @@ private fun ServerConnectionInfo(
         )
         ConnectionInfoField(R.string.emby_servers_reverse_url, row.reverseProxyUrl)
         ConnectionInfoField(R.string.emby_servers_effective_url, row.effectiveBaseUrl)
-        row.connectionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (!row.disabled && row.connectionError != null) {
+          Text(row.connectionError, color = MaterialTheme.colorScheme.error)
+        }
         if (canEdit) {
           HorizontalDivider()
           Text(stringResource(R.string.emby_servers_local_routes), style = MaterialTheme.typography.bodySmall)
@@ -235,6 +255,45 @@ private fun ServerConnectionInfo(
       }
     },
   )
+}
+
+@Composable
+private fun ServerEnabledSwitch(
+  row: EmbyServerRow,
+  ready: Boolean,
+  saving: Boolean,
+  change: ServerEnabledChange?,
+  onEnabledChange: (Boolean) -> Unit,
+) {
+  val canToggle = ready && !saving && !row.needsDesktopLogin
+  Row(
+    modifier = Modifier.fillMaxWidth().toggleable(
+      value = !row.disabled,
+      role = Role.Switch,
+      enabled = canToggle,
+      onValueChange = onEnabledChange,
+    ),
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      Text(stringResource(R.string.emby_servers_enabled), style = MaterialTheme.typography.bodyLarge)
+      val hint = when {
+        !ready -> R.string.emby_servers_not_verified
+        row.needsDesktopLogin -> R.string.emby_servers_login_required
+        else -> R.string.emby_servers_enabled_shared
+      }
+      Text(stringResource(hint), style = MaterialTheme.typography.bodySmall)
+    }
+    Box(Modifier.width(52.dp).heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+      if (change?.saving == true) {
+        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+      } else {
+        Switch(checked = !row.disabled, onCheckedChange = null, enabled = canToggle)
+      }
+    }
+  }
+  change?.errorResource?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
 }
 
 @Composable

@@ -22,7 +22,11 @@
     <string name="emby_servers_back">Back</string>
     <string name="emby_servers_empty">No servers. Configure them on the desktop, then refresh.</string>
     <string name="emby_servers_unnamed">Emby server</string>
-    <string name="emby_servers_disabled">Disabled on desktop</string>
+    <string name="emby_servers_disabled">Disabled</string>
+    <string name="emby_servers_enabled">Enable server</string>
+    <string name="emby_servers_enabled_shared">Applies to all devices that share this database.</string>
+    <string name="emby_servers_login_required">Sign in to this server on the desktop before enabling it.</string>
+    <string name="emby_servers_enabled_failed">Could not confirm the server status change. Refresh the list and try again.</string>
     <string name="emby_servers_unavailable">Connection unavailable</string>
     <string name="emby_servers_not_verified">Refresh to verify configuration</string>
     <string name="emby_servers_connection_info">Connection information</string>

@@ -8,6 +8,7 @@ import app.marlboroadvance.mpvex.domain.emby.option
 import app.marlboroadvance.mpvex.domain.emby.reconcileRoute
 import app.marlboroadvance.mpvex.domain.emby.withLocalRoute
 import app.marlboroadvance.mpvex.domain.postgres.EmbyServerIdentityMap
+import app.marlboroadvance.mpvex.domain.postgres.JdbcPostgresServerEnabledWriter
 import app.marlboroadvance.mpvex.domain.postgres.PostgresEmbyStore
 import app.marlboroadvance.mpvex.domain.postgres.PostgresException
 import app.marlboroadvance.mpvex.domain.postgres.PostgresExecutor
@@ -19,8 +20,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,6 +36,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 sealed interface EmbyServerLoadState {
   data object Loading : EmbyServerLoadState
@@ -46,6 +51,7 @@ sealed interface EmbyServerLoadState {
 class EmbyServerRepository internal constructor(
   private val executor: PostgresExecutor,
   private val identities: EmbyServerIdentityMap,
+  private val enabledWriter: JdbcPostgresServerEnabledWriter,
   private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
   private val routes: EmbyRoutePreferences = InMemoryEmbyRoutePreferences(),
 ) {
@@ -106,7 +112,9 @@ class EmbyServerRepository internal constructor(
   fun snapshotById(id: Long): EmbyServer? = validSnapshot()?.servers?.firstOrNull { it.id == id }
   fun snapshotServers(): List<EmbyServer> = validSnapshot()?.servers.orEmpty()
 
-  suspend fun refresh(): Unit = refreshLock.withLock {
+  suspend fun refresh(): Unit = refreshLock.withLock { refreshLocked() }
+
+  private suspend fun refreshLocked() {
     started = true
     ensurePolling()
     val generation = synchronized(snapshotLock) {
@@ -120,6 +128,7 @@ class EmbyServerRepository internal constructor(
     }
     var source: PostgresSourceToken? = null
     try {
+      enabledWriter.awaitSettlement()
       val remote = executor.read { session ->
         source = session.source
         PostgresEmbyStore(session.connection, session::track).readServerList(session.source.sourceKey)
@@ -158,14 +167,52 @@ class EmbyServerRepository internal constructor(
     }
   }
 
+  private fun Snapshot.sharedRow(server: EmbyServer): EmbyServer? = sharedServers.singleOrNull {
+    it.id == server.id && it.remoteId == server.remoteId &&
+      it.sourceKey == server.sourceKey && it.sourceRevision == server.sourceRevision
+  }
+
+  /** Serialize with polling so a read started before the change cannot overwrite the committed flag. */
+  internal suspend fun setEnabled(server: EmbyServer, enabled: Boolean): Boolean = refreshLock.withLock {
+    if (state.value !is EmbyServerLoadState.Ready) return@withLock false
+    val current = validSnapshot() ?: return@withLock false
+    val shared = current.sharedRow(server) ?: return@withLock false
+    val disabled = !enabled
+    if (shared.disabled != server.disabled || shared.disabled == disabled || shared.needsDesktopLogin) {
+      return@withLock false
+    }
+
+    val committed = try {
+      enabledWriter.setEnabled(current.source, shared.remoteId, enabled)
+    } catch (error: PostgresException) {
+      if (error.reason != PostgresFailure.COMMIT_UNKNOWN) throw error
+      false
+    }
+    if (!executor.isCurrent(current.source)) throw PostgresException(PostgresFailure.SOURCE_CHANGED)
+    if (committed) {
+      synchronized(snapshotLock) {
+        val latest = validSnapshot() ?: return@withLock false
+        val updated = latest.sharedServers.map {
+          if (it.remoteId == shared.remoteId) it.copy(disabled = disabled) else it
+        }
+        // Local route choices can change while JDBC is running.
+        publish(latest.source, updated, latest.proxies, latest.servers.associate { it.remoteId to it.routeSelection })
+      }
+    } else {
+      // A conflicting update or lost commit response is reconciled once, even if the screen was closed.
+      withContext(NonCancellable) { refreshLocked() }
+      currentCoroutineContext().ensureActive()
+      val loaded = state.value
+      if (loaded is EmbyServerLoadState.Failed) throw PostgresException(loaded.reason)
+    }
+    validSnapshot()?.sharedRow(server)?.disabled == disabled
+  }
+
   /** Serialized with sync publication; callers must present the exact source and row they opened. */
   internal fun selectRoute(server: EmbyServer, selection: EmbyRouteSelection): Boolean = synchronized(snapshotLock) {
     if (state.value !is EmbyServerLoadState.Ready) return@synchronized false
     val current = validSnapshot() ?: return@synchronized false
-    val shared = current.sharedServers.firstOrNull {
-      it.id == server.id && it.remoteId == server.remoteId &&
-        it.sourceKey == server.sourceKey && it.sourceRevision == server.sourceRevision
-    } ?: return@synchronized false
+    val shared = current.sharedRow(server) ?: return@synchronized false
     if (shared.disabled || shared.reconcileRoute(selection, current.proxies) != selection) return@synchronized false
     val saved = routes.read(current.source.sourceKey)
     val previous = saved[shared.remoteId] ?: EmbyRouteSelection()

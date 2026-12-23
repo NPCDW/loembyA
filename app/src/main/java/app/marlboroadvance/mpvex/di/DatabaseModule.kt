@@ -982,6 +982,7 @@ val DatabaseModule =
       app.marlboroadvance.mpvex.database.repository.EmbyServerRepository(
         executor = get(),
         identities = get<app.marlboroadvance.mpvex.database.dao.EmbyServerIdentityDao>(),
+        enabledWriter = app.marlboroadvance.mpvex.domain.postgres.JdbcPostgresServerEnabledWriter(get()),
         routes = app.marlboroadvance.mpvex.database.repository.AndroidEmbyRoutePreferences(androidContext()),
       )
     }

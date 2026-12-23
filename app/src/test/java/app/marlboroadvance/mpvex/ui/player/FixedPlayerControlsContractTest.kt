@@ -42,6 +42,27 @@ class FixedPlayerControlsContractTest {
   }
 
   @Test
+  fun `PiP round trips restore the controls view independently of screen rotation`() {
+    val activity = source("app/marlboroadvance/mpvex/ui/player/PlayerActivity.kt")
+    val listener = activity.substringAfter("addOnPictureInPictureModeChangedListener {").substringBefore("\n    }")
+    val modeChange = activity.substringAfter("private fun applyPipMode(").substringBefore("\n  }")
+
+    assertTrue(listener.contains("applyPipMode(info.isInPictureInPictureMode)"))
+    assertTrue(modeChange.contains("binding.controls.isInvisible = inPip"))
+    assertTrue(modeChange.contains("viewModel.hideControls()"))
+    assertTrue(modeChange.contains("setupSystemUI()"))
+    assertFalse(activity.contains("binding.controls.alpha = 0f"))
+  }
+
+  @Test
+  fun `a rejected PiP request immediately restores the controls view`() {
+    val activity = source("app/marlboroadvance/mpvex/ui/player/PlayerActivity.kt")
+    val request = activity.substringAfter("fun enterPipModeHidingOverlay()").substringBefore("\n  }")
+
+    assertTrue(request.contains("if (!pipHelper.enterPipMode()) binding.controls.isInvisible = false"))
+  }
+
+  @Test
   fun `cache timeline resets per file and is shared by seek feedback`() {
     val viewModel = source("app/marlboroadvance/mpvex/ui/player/PlayerViewModel.kt")
     val controls = source("app/marlboroadvance/mpvex/ui/player/controls/PlayerControls.kt")

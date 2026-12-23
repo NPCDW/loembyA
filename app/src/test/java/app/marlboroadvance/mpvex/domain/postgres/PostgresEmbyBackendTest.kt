@@ -34,6 +34,10 @@ import org.junit.Test
 class PostgresEmbyBackendTest {
   private val config = PostgresConfig("db.example", database = "emby", username = "user", password = "private")
 
+  private val noWrites = JdbcPostgresServerEnabledWriter(
+    Storage(config), PostgresConnectionFactory { _, _ -> error("Unexpected shared write") },
+  )
+
   @Test fun `source fingerprint excludes password and isolates every other source field`() {
     val key = config.sourceKey()
     assertEquals(key, config.copy(password = "different").sourceKey())
@@ -130,7 +134,7 @@ class PostgresEmbyBackendTest {
       fixture.connection
     })
     val scope = CoroutineScope(SupervisorJob())
-    val repo = EmbyServerRepository(executor, IdentityMap(), scope)
+    val repo = EmbyServerRepository(executor, IdentityMap(), noWrites, scope)
     try {
       val first = repo.getAll().single()
       assertTrue(first.id >= EMBY_IDENTITY_MIN)
@@ -153,7 +157,7 @@ class PostgresEmbyBackendTest {
     val storage = Storage(config)
     val scope = CoroutineScope(SupervisorJob())
     val executor = JdbcPostgresExecutor(storage, PostgresConnectionFactory { _, _ -> throw SQLException("private", "08001") })
-    val repo = EmbyServerRepository(executor, IdentityMap(), scope)
+    val repo = EmbyServerRepository(executor, IdentityMap(), noWrites, scope)
     try {
       try { repo.getById(1); fail("Expected explicit load failure") }
       catch (error: PostgresException) { assertEquals(PostgresFailure.CONNECTION, error.reason) }
@@ -196,7 +200,7 @@ class PostgresEmbyBackendTest {
     val storage = Storage(config)
     val scope = CoroutineScope(SupervisorJob() + QueueDispatcher())
     val executor = JdbcPostgresExecutor(storage, PostgresConnectionFactory { _, _ -> fixture.connection })
-    val repo = EmbyServerRepository(executor, IdentityMap(), scope)
+    val repo = EmbyServerRepository(executor, IdentityMap(), noWrites, scope)
     try {
       assertEquals(0, storage.loads)
       assertNull(repo.snapshotById(EMBY_IDENTITY_MIN))
@@ -253,7 +257,7 @@ class PostgresEmbyBackendTest {
     fixture.row["server_type"] = "Emby"
     val executor = JdbcPostgresExecutor(Storage(config), PostgresConnectionFactory { _, _ -> fixture.connection })
     val scope = CoroutineScope(SupervisorJob() + QueueDispatcher())
-    val rows = EmbyServerRepository(executor, IdentityMap(), scope)
+    val rows = EmbyServerRepository(executor, IdentityMap(), noWrites, scope)
     val loginToken = UUID.randomUUID().toString()
     val sessions = EmbyRepository(rows, Application(), scope) { server, _, _ ->
       EmbyAuthResult(AccessToken = loginToken, User = EmbyUserDto(Id = server.userId))
@@ -310,7 +314,7 @@ class PostgresEmbyBackendTest {
     val executor = JdbcPostgresExecutor(storage, PostgresConnectionFactory { _, _ -> fixture.connection })
     val scope = CoroutineScope(SupervisorJob())
     val preferences = InMemoryEmbyRoutePreferences()
-    val repo = EmbyServerRepository(executor, IdentityMap(), scope, preferences)
+    val repo = EmbyServerRepository(executor, IdentityMap(), noWrites, scope, preferences)
     try {
       val original = repo.getAll().single()
       assertEquals(listOf("local"), original.lines.map { it.id })
@@ -365,7 +369,7 @@ class PostgresEmbyBackendTest {
     try {
       fixture.row["reverse_proxy_id"] = "shared"
       fixture.proxies = listOf(mapOf("id" to "shared", "name" to "Shared", "url" to "https://relay.test/r"))
-      val repo = EmbyServerRepository(executor, IdentityMap(), scope, preferences)
+      val repo = EmbyServerRepository(executor, IdentityMap(), noWrites, scope, preferences)
       val server = repo.getAll().single()
       val direct = EmbyRouteSelection(reverseProxyId = EmbyRouteSelection.NO_REVERSE_PROXY)
       assertTrue(repo.selectRoute(server, direct))
@@ -374,7 +378,7 @@ class PostgresEmbyBackendTest {
       assertFalse(repo.selectRoute(server, EmbyRouteSelection()))
       assertEquals(direct, preferences.read(server.sourceKey)[server.remoteId])
       offline = false
-      val restarted = EmbyServerRepository(executor, IdentityMap(), scope, preferences)
+      val restarted = EmbyServerRepository(executor, IdentityMap(), noWrites, scope, preferences)
       assertEquals(server.baseUrl, restarted.getAll().single().effectiveBaseUrl)
       storage.save(config.copy(database = "another"))
       assertFalse(restarted.selectRoute(server, EmbyRouteSelection()))
@@ -391,6 +395,137 @@ class PostgresEmbyBackendTest {
   private fun newServer(): EmbyServer = EmbyServer(name = "Custom", host = "emby.example", useHttps = true,
     username = "user", password = "secret", configuredBaseUrl = "https://emby.example/prefix/emby",
     remoteId = UUID.randomUUID().toString(), deviceId = UUID.randomUUID().toString(), lineId = UUID.randomUUID().toString())
+
+  private fun Fixture.writableRepository(
+    scope: CoroutineScope,
+    storage: Storage = Storage(config),
+  ): EmbyServerRepository {
+    val reader = JdbcPostgresExecutor(storage, PostgresConnectionFactory { _, properties ->
+      check(properties.getProperty("readOnly") == "true")
+      if (readOffline) throw SQLException("offline", "08001")
+      connection
+    })
+    val writer = JdbcPostgresServerEnabledWriter(storage, PostgresConnectionFactory { _, properties ->
+      check(properties.getProperty("readOnly") == "false")
+      connection
+    })
+    return EmbyServerRepository(reader, IdentityMap(), writer, scope)
+  }
+
+  @Test fun toggleChangesOnlySharedDisabledAndPreservesLocalRoute() = runBlocking {
+    val fixture = Fixture()
+    val scope = CoroutineScope(SupervisorJob())
+    val repo = fixture.writableRepository(scope)
+    try {
+      val server = repo.getAll().single()
+      val source = PostgresSourceToken(server.sourceKey, server.sourceRevision)
+      val route = EmbyRouteSelection(reverseProxyId = EmbyRouteSelection.NO_REVERSE_PROXY)
+      assertTrue(repo.selectRoute(server, route))
+      val before = repo.snapshotById(server.id)!!
+      assertTrue(repo.setEnabled(before, false))
+      assertFalse(repo.isCurrentRoute(source, server.remoteId, before.routeRevision))
+      val disabled = repo.snapshotById(server.id)!!
+      assertTrue(disabled.disabled)
+      assertEquals(route, disabled.routeSelection)
+      assertFalse(repo.setEnabled(before, false))
+      assertTrue(repo.setEnabled(disabled, true))
+      val enabled = repo.snapshotById(server.id)!!
+      assertFalse(enabled.disabled)
+      assertEquals(route, enabled.routeSelection)
+      assertTrue(repo.isCurrentRoute(source, server.remoteId, enabled.routeRevision))
+      assertEquals(enabled, repo.getAll().single())
+      assertEquals(2, fixture.commits)
+      assertEquals(
+        listOf(
+          "UPDATE emby_server SET disabled = 1 WHERE id = ? AND disabled = 0" to listOf(server.remoteId),
+          "UPDATE emby_server SET disabled = 0 WHERE id = ? AND disabled = 1 AND auth_token <> ''" to
+            listOf(server.remoteId),
+        ),
+        fixture.calls.filterNot { it.first.startsWith("SELECT ") },
+      )
+    } finally { scope.cancel() }
+  }
+
+  @Test fun desktopLogoutBetweenReadAndEnableIsReconciledWithoutOverwritingCredentials() = runBlocking {
+    val fixture = Fixture()
+    fixture.row["disabled"] = 1
+    val scope = CoroutineScope(SupervisorJob())
+    val repo = fixture.writableRepository(scope)
+    try {
+      val server = repo.getAll().single()
+      fixture.row["auth_token"] = null
+      assertFalse(repo.setEnabled(server, true))
+      val current = repo.snapshotById(server.id)!!
+      assertTrue(current.disabled)
+      assertTrue(current.apiToken.isEmpty())
+      assertFalse(repo.setEnabled(current, true))
+      assertEquals(1, fixture.sql.count { it.startsWith("UPDATE ") })
+      assertEquals(0, fixture.commits)
+    } finally { scope.cancel() }
+  }
+
+  @Test fun lostCommitResponseIsReadBackWithoutRepeatingServerUpdate() = runBlocking {
+    val fixture = Fixture()
+    val scope = CoroutineScope(SupervisorJob())
+    val repo = fixture.writableRepository(scope)
+    try {
+      val server = repo.getAll().single()
+      fixture.commitFailure = true
+      assertTrue(repo.setEnabled(server, false))
+      assertTrue(repo.snapshotById(server.id)!!.disabled)
+      assertEquals(1, fixture.commits)
+      assertEquals(1, fixture.sql.count { it.startsWith("UPDATE ") })
+      assertTrue(fixture.sql.last().startsWith("SELECT "))
+      assertTrue(fixture.readOnly)
+    } finally { scope.cancel() }
+  }
+
+  @Test fun staleServerIdentityOrSourceChangeBeforeCommitCannotWrite() = runBlocking {
+    val fixture = Fixture()
+    val storage = Storage(config)
+    val scope = CoroutineScope(SupervisorJob())
+    val repo = fixture.writableRepository(scope, storage)
+    try {
+      val server = repo.getAll().single()
+      assertFalse(repo.setEnabled(server.copy(remoteId = UUID.randomUUID().toString()), false))
+      assertFalse(repo.setEnabled(server.copy(sourceRevision = 1), false))
+      assertFalse(repo.setEnabled(server.copy(id = server.id + 1), false))
+      assertTrue(fixture.sql.all { it.startsWith("SELECT ") })
+      fixture.afterUpdate = { storage.sourceChanges.value = PostgresSourceState(1, config.sourceKey()) }
+      try {
+        repo.setEnabled(server, false)
+        fail("Expected source switch failure")
+      } catch (error: PostgresException) {
+        assertEquals(PostgresFailure.SOURCE_CHANGED, error.reason)
+      }
+      assertEquals(0, fixture.row["disabled"])
+      assertEquals(0, fixture.commits)
+      assertEquals(2, fixture.rollbacks)
+      assertNull(repo.snapshotById(server.id))
+    } finally { scope.cancel() }
+  }
+
+  @Test fun failedReadbackBlocksFurtherTogglesUntilAConfirmedRefresh() = runBlocking {
+    val fixture = Fixture()
+    val scope = CoroutineScope(SupervisorJob())
+    val repo = fixture.writableRepository(scope)
+    try {
+      val server = repo.getAll().single()
+      fixture.commitFailure = true
+      fixture.readOffline = true
+      try {
+        repo.setEnabled(server, false)
+        fail("Expected readback failure")
+      } catch (error: PostgresException) {
+        assertEquals(PostgresFailure.CONNECTION, error.reason)
+      }
+      assertTrue(repo.loadState.value is EmbyServerLoadState.Failed)
+      assertFalse(repo.setEnabled(server, false))
+      fixture.readOffline = false
+      assertTrue(repo.getAll().single().disabled)
+      assertEquals(1, fixture.sql.count { it.startsWith("UPDATE ") })
+    } finally { scope.cancel() }
+  }
 
   private class IdentityMap : EmbyServerIdentityMap {
     private val values = linkedMapOf<Pair<String, String>, Long>()
@@ -422,18 +557,26 @@ class PostgresEmbyBackendTest {
     val sql get() = calls.map { it.first }
     fun dataQueries() = sql.filterNot { it.contains(" LIMIT 0") }
     var queryTimeout = 0
-    var affected = 1
+    var afterUpdate: () -> Unit = {}
+    private var pendingDisabled: Int? = null
     var commits = 0
     var rollbacks = 0
     var readOnly = false
+    var readOffline = false
     var autoCommit = true
     var commitFailure = false
     val connection = proxy(Connection::class.java) { name, args -> when (name) {
       "prepareStatement" -> prepared(args!![0] as String)
       "setAutoCommit" -> { autoCommit = args!![0] as Boolean; null }
       "getAutoCommit" -> autoCommit
-      "commit" -> { commits++; if (commitFailure) throw SQLException("private", "08006"); null }
-      "rollback" -> { rollbacks++; null }
+      "commit" -> {
+        commits++
+        pendingDisabled?.let { row["disabled"] = it }
+        pendingDisabled = null
+        if (commitFailure) throw SQLException("private", "08006")
+        null
+      }
+      "rollback" -> { rollbacks++; pendingDisabled = null; null }
       "setReadOnly" -> { readOnly = args!![0] as Boolean; null }
       "close", "setTransactionIsolation" -> null
       "isClosed" -> false
@@ -444,12 +587,24 @@ class PostgresEmbyBackendTest {
       val bound = linkedMapOf<Int, Any?>()
       return proxy(PreparedStatement::class.java) { name, args -> when (name) {
         "setQueryTimeout" -> { queryTimeout = args!![0] as Int; null }
-        "setObject" -> { bound[args!![0] as Int] = args[1]; null }
+        "setObject", "setString" -> { bound[args!![0] as Int] = args[1]; null }
         "execute", "executeUpdate", "executeQuery" -> {
           calls += sql to bound.values.toList()
           when (name) {
             "execute" -> error("Non-query attempted by read-only backend")
-            "executeUpdate" -> error("Write attempted by read-only backend")
+            "executeUpdate" -> {
+              check(!readOnly && !autoCommit && queryTimeout == JdbcPostgresIo.QUERY_TIMEOUT_SECONDS)
+              val enable = sql.startsWith("UPDATE emby_server SET disabled = 0")
+              val expected = if (enable) 1 else 0
+              val loggedOut = (row["auth_token"] as String?).isNullOrEmpty()
+              if (row["id"] != bound[1] || row["disabled"] != expected || (enable && loggedOut)) {
+                0
+              } else {
+                pendingDisabled = 1 - expected
+                afterUpdate()
+                1
+              }
+            }
             else -> when {
               sql.contains("emby_line") -> results(lineColumns, lines)
               sql.contains("reverse_proxy_server") -> results(listOf("id", "name", "url"), proxies)

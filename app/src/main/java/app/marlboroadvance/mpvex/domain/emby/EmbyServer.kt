@@ -74,6 +74,8 @@ data class EmbyServer(
 
   val isJellyfin: Boolean get() = serverType == EmbyServerType.JELLYFIN
   val isLoggedIn: Boolean get() = apiToken.isNotEmpty() && userId.isNotEmpty()
+  /** Desktop permits enabling a disabled row only when it has a shared auth token. */
+  val needsDesktopLogin: Boolean get() = disabled && apiToken.isEmpty()
   val authIdentity: EmbyAuthIdentity get() = EmbyAuthIdentity(client, device, deviceId, clientVersion, userAgent)
   val currentLineName: String get() = lines.firstOrNull { it.id == lineId }?.name.orEmpty()
   /** Without an Android override the applied server row remains authoritative. */

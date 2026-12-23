@@ -4,7 +4,9 @@ import app.marlboroadvance.mpvex.R
 import app.marlboroadvance.mpvex.database.repository.EmbyServerLoadState
 import app.marlboroadvance.mpvex.domain.emby.EmbyRouteSelection
 import app.marlboroadvance.mpvex.domain.emby.EmbyServer
+import app.marlboroadvance.mpvex.domain.postgres.PostgresException
 import app.marlboroadvance.mpvex.domain.postgres.PostgresFailure
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -172,7 +174,7 @@ class EmbyServerSelectionViewModelTest {
     val saved = mutableListOf<EmbyRouteSelection>()
     val vm = EmbyServerSelectionViewModel(
       state, {}, { latest }, { selections++ },
-      saveLocalRoute = { _, selection -> saved.add(selection) }, routeDispatcher = dispatcher,
+      saveLocalRoute = { _, selection -> saved.add(selection) }, ioDispatcher = dispatcher,
     )
     val row = displayedRow()
     latest = server.copy(sourceRevision = 1)
@@ -202,5 +204,68 @@ class EmbyServerSelectionViewModelTest {
     assertEquals(1, refreshes)
     assertEquals(0, selections)
     assertFalse(vm.refreshing.value)
+  }
+
+  @Test fun sharedToggleCoalescesTapsAndAllowsReenablingDisabledRows() = runTest(dispatcher) {
+    val writes = mutableListOf<Boolean>()
+    val vm = EmbyServerSelectionViewModel(
+      state, {}, { latest }, { selections++ }, ioDispatcher = dispatcher,
+      saveServerEnabled = { target, enabled ->
+        writes.add(enabled)
+        val updated = target.copy(disabled = !enabled)
+        latest = updated
+        state.value = EmbyServerLoadState.Ready(listOf(updated))
+        true
+      },
+    )
+    latest = server.copy(apiToken = UUID.randomUUID().toString())
+    val row = displayedRow()
+    repeat(2) { vm.setEnabled(row, false) }
+    assertTrue(vm.enabledChange.value!!.saving)
+    runCurrent()
+    assertNull(vm.enabledChange.value)
+    val disabled = projectEmbyServerRows(state.value).single()
+    assertFalse(disabled.canSelect)
+    assertFalse(disabled.needsDesktopLogin)
+    vm.setEnabled(disabled, true)
+    runCurrent()
+    assertTrue(projectEmbyServerRows(state.value).single().canSelect)
+    assertEquals(listOf(false, true), writes)
+    assertEquals(0, selections)
+  }
+
+  @Test fun blockedAndFailedTogglesKeepTheLastConfirmedState() = runTest(dispatcher) {
+    var attempts = 0
+    val vm = EmbyServerSelectionViewModel(
+      state, {}, { latest }, { selections++ }, ioDispatcher = dispatcher,
+      saveServerEnabled = { _, _ ->
+        attempts++
+        throw PostgresException(PostgresFailure.DATABASE)
+      },
+    )
+    val row = displayedRow()
+    latest = server.copy(sourceRevision = 1)
+    vm.setEnabled(row, false)
+    runCurrent()
+    latest = server
+    state.value = EmbyServerLoadState.Failed(PostgresFailure.CONNECTION, listOf(server))
+    vm.setEnabled(row, false)
+    runCurrent()
+    val loggedOut = server.copy(disabled = true)
+    latest = loggedOut
+    state.value = EmbyServerLoadState.Ready(listOf(loggedOut))
+    val disabled = projectEmbyServerRows(state.value).single()
+    assertTrue(disabled.needsDesktopLogin)
+    vm.setEnabled(disabled, true)
+    runCurrent()
+    assertEquals(0, attempts)
+    latest = server
+    state.value = EmbyServerLoadState.Ready(listOf(server))
+    vm.setEnabled(row, false)
+    runCurrent()
+    assertEquals(1, attempts)
+    assertEquals(R.string.emby_shared_error_database, vm.enabledChange.value?.errorResource)
+    assertEquals(row, projectEmbyServerRows(state.value).single())
+    assertEquals(0, selections)
   }
 }
